@@ -42,9 +42,14 @@ def _quote_qt_ini_value(value: str) -> str:
 
 
 
+def _download_meta_parser() -> configparser.ConfigParser:
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = lambda key: "ArchiveReleaseDate" if key.casefold() == "archivereleasedate" else key
+    return parser
+
+
 def read_download_meta(download_meta_path: Path) -> dict[str, str]:
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str
+    parser = _download_meta_parser()
     try:
         parser.read(download_meta_path, encoding="utf-8")
     except Exception:
@@ -154,8 +159,7 @@ def write_mod_meta_for_build_match(
 
 
 def write_download_meta_field(meta_path: Path, field_name: str, value: str) -> bool:
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str
+    parser = _download_meta_parser()
     try:
         parser.read(meta_path, encoding="utf-8")
         if not parser.has_section("General"):
@@ -173,8 +177,7 @@ def write_download_meta(downloads_path: Path, archive_name: str, fields: dict[st
     if not cleaned:
         return None
     meta_path = downloads_path / f"{cleaned}.meta"
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str
+    parser = _download_meta_parser()
     try:
         if meta_path.exists():
             parser.read(meta_path, encoding="utf-8")
