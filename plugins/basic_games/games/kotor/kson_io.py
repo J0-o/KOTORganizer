@@ -12,6 +12,7 @@ BUILD_SUFFIX = ".kbuild"
 
 
 _SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf'\x1c"
+_PREVIEW_MEMBER = re.compile(r"previews/([0-9]+)\.(?:jpg|webp)")
 
 
 def _require_build_name(path: Path):
@@ -44,7 +45,11 @@ def load_kson_bytes(data: bytes, source_name: str) -> dict:
 
 
 def load_build_slides(path: Path, mods: list[dict]):
-    selected = [m for m in mods if re.fullmatch(r"previews/[0-9]+\.jpg", str(m.get("preview", "")))]
+    selected = {}
+    for mod in mods:
+        match = _PREVIEW_MEMBER.fullmatch(str(mod.get("preview", "")))
+        if match:
+            selected.setdefault(match[1], mod)
     if not selected or not path.is_file():
         return []
     with tempfile.TemporaryDirectory(prefix="kotorganizer_slides_") as work:
@@ -53,23 +58,20 @@ def load_build_slides(path: Path, mods: list[dict]):
             # Only unpack the known layout into this private directory.
             for entry in archive.entries():
                 name = entry.path.replace("\\", "/")
-                if not (re.fullmatch(r"previews/[0-9]+\.jpg", name) or
+                if not (_PREVIEW_MEMBER.fullmatch(name) or
                         (entry.is_directory and name == "previews") or
                         (Path(name).name == name and entry.suffix == ".json")):
                     return []
             (root / "previews").mkdir()
             archive.extract_all(root)
-        images = {}
         slides = []
-        for mod in selected:
-            name = mod["preview"]
-            if name not in images and (root / name).is_file():
-                images[name] = (root / name).read_bytes()
-            if name in images:
+        for mod in selected.values():
+            image = root / mod["preview"]
+            if image.is_file():
                 caption = " ".join(str(mod.get(k) or "") for k in ("mod_name", "version")).strip()
                 if mod.get("author"):
                     caption += f" by {mod['author']}"
-                slides.append((images[name], caption))
+                slides.append((image.read_bytes(), caption))
         return slides
 
 

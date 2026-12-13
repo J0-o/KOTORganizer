@@ -25,11 +25,17 @@ def _download(url, limit):
 
 def _collect_one(page_id, url, version, cache):
     key = hashlib.sha256(f"{page_id}/{version}".encode()).hexdigest()
-    photo = cache / (key + ".jpg")
+    photo = cache / (key + ".webp")
     record = cache / (key + ".json")
     if photo.is_file() and record.is_file():
         return photo, json.loads(record.read_text(encoding="utf-8"))
-    page = _download(url, 4 << 20).decode("utf-8", errors="replace")
+    try:
+        page = _download(url, 4 << 20).decode("utf-8", errors="replace")
+    except OSError:
+        legacy_photo = photo.with_suffix(".jpg")
+        if legacy_photo.is_file() and record.is_file():
+            return legacy_photo, json.loads(record.read_text(encoding="utf-8"))
+        raise
     for block in re.findall(r"""<script\b[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""", page, re.I | re.S):
         try:
             item = json.loads(block)
@@ -58,8 +64,8 @@ def _collect_one(page_id, url, version, cache):
                 "version": item.get("softwareVersion") or ""}
     with tempfile.TemporaryDirectory(dir=cache) as work:
         temp_image = Path(work) / photo.name
-        if not canvas.save(str(temp_image), "JPEG", 78):
-            raise OSError("Could not save JPEG preview")
+        if not canvas.save(str(temp_image), "WEBP", 80):
+            raise OSError("Could not save WebP preview")
         temp_record = Path(work) / record.name
         temp_record.write_text(json.dumps(metadata), encoding="utf-8")
         temp_image.replace(photo)
@@ -98,7 +104,7 @@ def collect_screenshots(mods, warnings, progress=None, cache=None):
                 warnings.append(f"{choices[0]['mod_name']}: screenshot unavailable: {error}")
             if result:
                 path, info = result
-                member = f"previews/{page_id}.jpg"
+                member = f"previews/{page_id}{path.suffix}"
                 images[member] = path
                 for mod in choices:
                     mod["preview"] = member

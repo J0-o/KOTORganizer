@@ -43,6 +43,7 @@ class SyncProgressDialog(QDialog):
         self.view.hide()
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setFixedHeight(self.status.fontMetrics().height() + self.status.fontMetrics().lineSpacing())
         layout.addWidget(self.status)
         controls = QHBoxLayout()
         self.progress = QProgressBar()
@@ -81,7 +82,7 @@ class SyncProgressDialog(QDialog):
         while self.slides:
             data, caption = self.slides[self.index]
             image = QPixmap()
-            if image.loadFromData(data, "JPEG"):
+            if image.loadFromData(data):
                 self.view.image = image
                 self.view.caption = caption
                 self.view.update()
