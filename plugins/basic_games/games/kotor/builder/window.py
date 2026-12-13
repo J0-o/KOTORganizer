@@ -1392,9 +1392,9 @@ class KotorBuilderWindow(QWidget):
             output_path = self._default_build_output_path()
             selected, _filter = QFileDialog.getSaveFileName(
                 self,
-                "Save Initial KSON Instruction Set",
+                "Save Initial KOTOR Mod Build",
                 str(output_path),
-                "KSON Archives (*.kson);;All Files (*)",
+                "KOTOR Mod Build (*.kbuild);;All Files (*)",
             )
             if not selected:
                 return
@@ -1419,9 +1419,9 @@ class KotorBuilderWindow(QWidget):
         output_path = self._default_build_output_path()
         selected, _filter = QFileDialog.getSaveFileName(
             self,
-            "Save KSON Instruction Set",
+            "Save KOTOR Mod Build",
             str(output_path),
-            "KSON Archives (*.kson);;All Files (*)",
+            "KOTOR Mod Build (*.kbuild);;All Files (*)",
         )
         if not selected:
             return
@@ -1535,7 +1535,7 @@ class KotorBuilderWindow(QWidget):
 
 
     def _default_build_output_path(self) -> Path:
-        filename = f"{self._game.gameShortName().lower()}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.kson"
+        filename = f"{self._game.gameShortName().lower()}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.kbuild"
         try:
             profile_path = Path(self._organizer.profilePath())
             if profile_path.exists():

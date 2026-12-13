@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from archive_service import ArchiveService
-from kson_io import load_kson, load_kson_bytes
+from kson_io import BUILD_SUFFIXES, load_kson, load_kson_bytes
 from sync_installer import install_kson_build
 
 
@@ -146,7 +146,7 @@ class _FetchWorker(QObject):
             if item.get("type") == "blob" and self._is_game_kson_path(str(item.get("path", "")))
         ]
         if not files:
-            raise RuntimeError(f"No {self._build_key} .kson files found on {branch}.")
+            raise RuntimeError(f"No {self._build_key} build files (.kbuild or .kson) found on {branch}.")
         latest = sorted(files, key=self._kson_sort_key, reverse=True)[:3]
         return [
             (f"https://raw.githubusercontent.com/{self._repo}/{branch}/{quote(path)}", Path(path).name)
@@ -157,16 +157,16 @@ class _FetchWorker(QObject):
     def _available_local_ksons(self) -> list[str]:
         candidates = [
             path.name
-            for path in self._cache_path.parent.glob("*.kson")
-            if path.name != self._cache_path.name and self._is_game_kson_path(path.name)
+            for path in self._cache_path.parent.glob("*")
+            if path.is_file() and path.name != self._cache_path.name and self._is_game_kson_path(path.name)
         ]
         return sorted(candidates, key=self._kson_sort_key, reverse=True)[:3]
 
 
     def _latest_local_kson(self, selected_name: str = "") -> tuple[Path, dict]:
         candidates = []
-        for path in self._cache_path.parent.glob("*.kson"):
-            if path.name == self._cache_path.name:
+        for path in self._cache_path.parent.glob("*"):
+            if not path.is_file() or path.name == self._cache_path.name:
                 continue
             if self._is_game_kson_path(path.name):
                 candidates.append(path)
@@ -215,7 +215,7 @@ class _FetchWorker(QObject):
 
     def _is_game_kson_path(self, path: str) -> bool:
         name = Path(path).name.lower()
-        if not name.endswith(".kson"):
+        if not name.endswith(BUILD_SUFFIXES):
             return False
         if self._build_key == "kotor2":
             return name.startswith("kotor2")

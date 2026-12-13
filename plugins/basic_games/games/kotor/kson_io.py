@@ -7,6 +7,10 @@ from py7z import ArchiveReader, write_7z
 from py7z.entry import ArchiveEntryInput
 
 
+BUILD_SUFFIX = ".kbuild"
+BUILD_SUFFIXES = (BUILD_SUFFIX, ".kson")
+
+
 _SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf'\x1c"
 
 
@@ -32,7 +36,7 @@ def load_kson_bytes(data: bytes, source_name: str) -> dict:
 
 
 def write_kson(path: Path, payload: dict) -> Path:
-    output_path = path.with_suffix(".kson")
+    output_path = path.with_suffix(BUILD_SUFFIX)
     temp_output_path = output_path.with_name(f"{output_path.name}.tmp")
     with tempfile.TemporaryDirectory(prefix="kotorganizer_kson_write_") as temp_dir:
         json_path = Path(temp_dir) / f"{output_path.stem}.json"

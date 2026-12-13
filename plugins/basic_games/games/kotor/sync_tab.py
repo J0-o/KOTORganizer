@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 
 from archive_service import ArchiveService
 from hash_utils import file_hash
-from kson_io import load_kson
+from kson_io import BUILD_SUFFIXES, load_kson
 from mega_download import completed_mega_download, is_mega_url
 from sync_installer import SyncInstallResult
 from sync_workers import (
@@ -1058,8 +1058,8 @@ class Kotor2SyncTab(QWidget):
         if names is None:
             names = [
                 path.name
-                for path in self._kson_dir().glob("*.kson")
-                if path.name != self._cache_path().name and self._is_game_kson_name(path.name)
+                for path in self._kson_dir().glob("*")
+                if path.is_file() and path.name != self._cache_path().name and self._is_game_kson_name(path.name)
             ]
             names = sorted(names, key=self._kson_name_sort_key, reverse=True)[:3]
             cached = self._read_cached_kson()
@@ -1085,7 +1085,7 @@ class Kotor2SyncTab(QWidget):
 
     def _is_game_kson_name(self, name: str) -> bool:
         lowered = Path(name).name.lower()
-        if not lowered.endswith(".kson"):
+        if not lowered.endswith(BUILD_SUFFIXES):
             return False
         if self._build_key() == "kotor2":
             return lowered.startswith("kotor2")
@@ -1663,7 +1663,7 @@ class Kotor2SyncTab(QWidget):
 
             handle, temp_name = tempfile.mkstemp(
                 prefix=f"{self._build_key()}_sync_",
-                suffix=".kson",
+                suffix=".json",
                 dir=str(self._cache_path().parent),
             )
             os.close(handle)
@@ -1712,8 +1712,8 @@ class Kotor2SyncTab(QWidget):
     def _latest_local_kson_version_text(self) -> str:
         candidates = [
             _kson_version_text_from_name(path.name)
-            for path in self._kson_dir().glob("*.kson")
-            if path.name != self._cache_path().name
+            for path in self._kson_dir().glob("*")
+            if path.is_file() and path.name != self._cache_path().name
             and self._is_game_kson_path(path.name)
         ]
         known = [candidate for candidate in candidates if candidate != "unknown"]
@@ -1722,7 +1722,7 @@ class Kotor2SyncTab(QWidget):
 
     def _is_game_kson_path(self, path: str) -> bool:
         name = Path(path).name.lower()
-        if not name.endswith(".kson"):
+        if not name.endswith(BUILD_SUFFIXES):
             return False
         if self._build_key() == "kotor2":
             return name.startswith("kotor2")
