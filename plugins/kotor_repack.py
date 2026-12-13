@@ -29,6 +29,21 @@ def archive_files(tree, prefix=""):
             yield from archive_files(entry, key)
 
 
+def archive_readmes(tree):
+    by_folder = {}
+    for name, entry in archive_files(tree):
+        path = PureWindowsPath(name)
+        if "__macosx" in name.casefold().split("/"):
+            continue
+        filename = "".join(path.name.casefold().split())
+        if filename not in {"readme.rtf", "readment.rtf", "readmertf"}:
+            continue
+        previous = by_folder.get(path.parent)
+        if previous is None or path.name.casefold() == "readme.rtf":
+            by_folder[path.parent] = (path, entry)
+    return by_folder
+
+
 def choice_details(folder, option, inis, loose):
     if option is None:
         return "\n".join(["Loose files", *sorted(loose[folder], key=str.casefold)])
@@ -70,7 +85,7 @@ def option_dialog(parent, choices, inis, loose, readme_for):
     layout.addWidget(panes, 1)
     readme = QPlainTextEdit()
     readme.setReadOnly(True)
-    readme.setPlaceholderText("No readme.rtf found for this selection.")
+    readme.setPlaceholderText("No RTF readme found for this selection.")
     panes.addWidget(readme)
     right = QWidget()
     right_layout = QVBoxLayout(right)
@@ -233,21 +248,19 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                         recipes[folder, option.ini, option.label] = recipe_metadata(inis, option, str(name), folder)
                     choices.append((folder + " / " + option.label, folder, option))
             choices.extend((label, label, None) for label in loose)
-            entries = {PureWindowsPath(path): entry for path, entry in archive_files(tree)
-                       if entry.name().casefold() == "readme.rtf"
-                       and "__macosx" not in path.casefold().split("/")}
+            entries = archive_readmes(tree)
             readmes = {}
 
             def readme_for(folder):
                 directory = PureWindowsPath(folder)
-                key = next((p / "readme.rtf" for p in (directory, *directory.parents)
-                            if p / "readme.rtf" in entries), None)
-                if key is None and len(entries) == 1:
-                    key = next(iter(entries))
-                if key is None:
+                match = next((entries[p] for p in (directory, *directory.parents) if p in entries), None)
+                if match is None and len(entries) == 1:
+                    match = next(iter(entries.values()))
+                if match is None:
                     return ""
+                key, entry = match
                 if key not in readmes:
-                    data = self.extract({key: entries[key]})[key].read_bytes()
+                    data = self.extract({key: entry})[key].read_bytes()
                     try:
                         text = data.decode("utf-8-sig")
                     except UnicodeDecodeError:
