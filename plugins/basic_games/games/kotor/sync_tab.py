@@ -1680,7 +1680,7 @@ class Kotor2SyncTab(QWidget):
 
 
     def _kson_dir(self) -> Path:
-        return Path(self._organizer.profilePath()) / "kson"
+        return Path(self._organizer.profilePath())
 
 
     def _cache_path(self) -> Path:
