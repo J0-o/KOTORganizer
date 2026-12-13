@@ -112,7 +112,7 @@ class Kotor2TextureTab(QWidget):
         refresh_btn.clicked.connect(self.refresh)
         auto_fix_btn = QPushButton("Auto Fix")
         auto_fix_btn.clicked.connect(self._undo_all_and_auto_fix)
-        unhide_btn = QPushButton("Undo All")
+        unhide_btn = QPushButton("Restore")
         unhide_btn.clicked.connect(self._unhide_all)
         header.addWidget(refresh_btn)
         header.addWidget(self._count_label)
@@ -600,7 +600,7 @@ class Kotor2TextureTab(QWidget):
                 failed_count += 1
                 logger.warning(f"[KOTOR2] Failed to unhide {path}: {e}")
         self.refresh()
-        message = f"[KOTOR2 Textures] Undo All complete: {unhidden_count} restored, {failed_count} failed."
+        message = f"[KOTOR2 Textures] Restore complete: {unhidden_count} restored, {failed_count} failed."
         if failed_count:
             logger.warning(message)
         else:
