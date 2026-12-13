@@ -11,6 +11,7 @@ class SlideView(QWidget):
         super().__init__(parent)
         self.image = QPixmap()
         self.caption = ""
+        self.byline = ""
         self.page = QUrl()
         self.link = QPushButton(self)
         self.link.setStyleSheet("background: transparent; border: none;")
@@ -20,9 +21,10 @@ class SlideView(QWidget):
         self.link.clicked.connect(lambda: QDesktopServices.openUrl(self.page))
         self.link.hide()
 
-    def set_slide(self, image, caption, url):
+    def set_slide(self, image, caption, author, url):
         self.image = image
         self.caption = caption
+        self.byline = f"by {author}" if author else ""
         self.page = QUrl(url)
         self.page.setQuery(None)
         self.page.setFragment(None)
@@ -44,17 +46,27 @@ class SlideView(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawPixmap(bounds, self.image)
         font = self.font()
-        font.setPointSizeF(QFontInfo(font).pointSizeF() * 1.5)
+        base_size = QFontInfo(font).pointSizeF()
         font.setBold(True)
-        painter.setFont(font)
-        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap
+        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
         text_area = QRect(0, 0, max(1, bounds.width() - 32), bounds.height())
-        height = min(bounds.height(), painter.boundingRect(text_area, int(flags), self.caption).height() + 20)
+        font.setPointSizeF(base_size * 1.5)
+        painter.setFont(font)
+        byline_height = painter.boundingRect(text_area, int(flags), self.byline).height() if self.byline else 0
+        title_font = painter.font()
+        title_font.setPointSizeF(base_size * 2)
+        painter.setFont(title_font)
+        title_height = painter.boundingRect(text_area, int(flags), self.caption).height()
+        height = min(bounds.height(), title_height + byline_height + 20)
         bar = QRect(bounds.left(), bounds.bottom() - height + 1, bounds.width(), height)
         self.link.setGeometry(bounds)
         painter.fillRect(bar, QColor(0, 0, 0, 180))
         painter.setPen(Qt.GlobalColor.white)
-        painter.drawText(bar.adjusted(16, 0, -16, 0), int(flags), self.caption)
+        content = bar.adjusted(16, 10, -16, -10)
+        painter.drawText(content, int(flags), self.caption)
+        if self.byline:
+            painter.setFont(font)
+            painter.drawText(content.adjusted(0, title_height, 0, 0), int(flags), self.byline)
 
 
 class SyncProgressDialog(QDialog):
@@ -118,10 +130,10 @@ class SyncProgressDialog(QDialog):
         self.timer.stop()
         while self.slides:
             self.index = (self.index + step) % len(self.slides)
-            data, caption, url = self.slides[self.index]
+            data, caption, author, url = self.slides[self.index]
             image = QPixmap()
             if image.loadFromData(data):
-                self.view.set_slide(image, caption, url)
+                self.view.set_slide(image, caption, author, url)
                 multiple = len(self.slides) > 1
                 self.navigation.setVisible(multiple)
                 if multiple:
