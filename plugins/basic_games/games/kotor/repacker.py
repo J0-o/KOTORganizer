@@ -133,11 +133,16 @@ def read_package_metadata(path):
     return None
 
 
+def authored_text(indexes, lines, section, key):
+    rows = indexes.get((section.casefold(), key), ())
+    return lines[rows[-1]].partition("=")[2].strip() if rows else ""
+
+
 def recipe_options(files: dict[str, Path]) -> list[Option]:
     names = {name.casefold(): name for name in files}
     if "namespaces.ini" not in names:
         return [Option("Default", names.get("changes.ini", "changes.ini"), ".", available="changes.ini" in names)]
-    sections, _, _, _ = read_ini(files[names["namespaces.ini"]])
+    sections, indexes, lines, _ = read_ini(files[names["namespaces.ini"]])
     result = []
     for key, section in sections["namespaces"].items():
         if not key.startswith("namespace"):
@@ -149,7 +154,7 @@ def recipe_options(files: dict[str, Path]) -> list[Option]:
         if ini.casefold() not in names and filename.casefold() in names:
             ini = relative_name(filename)
         result.append(Option(settings.get("name") or section, names.get(ini.casefold(), ini),
-                             folder, settings.get("description", ""), ini.casefold() in names,
+                             folder, authored_text(indexes, lines, section, "description"), ini.casefold() in names,
                              relative_name(settings.get("infoname") or "info.rtf")))
     if not result:
         raise ValueError("namespaces.ini contains no selectable recipes")

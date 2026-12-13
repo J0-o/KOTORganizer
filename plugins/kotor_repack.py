@@ -17,7 +17,7 @@ if str(_shared) not in sys.path:
 from moddatachecker import KotorModDataCheckerBase
 from patch_targets import recipe_targets
 from rtf_reader import rtf_to_text
-from repacker import add_only_conflicts, package_names, read_ini, recipe_metadata, recipe_options, relative_name, split_recipe
+from repacker import add_only_conflicts, authored_text, package_names, read_ini, recipe_metadata, recipe_options, relative_name, split_recipe
 
 
 def archive_files(tree, prefix=""):
@@ -32,10 +32,17 @@ def archive_files(tree, prefix=""):
 def choice_details(folder, option, inis, loose):
     if option is None:
         return "\n".join(["Loose files", *sorted(loose[folder], key=str.casefold)])
-    lines = [option.description, f"TSLPatcher recipe: {folder}/{option.ini}"]
+    lines = []
+    if option.description:
+        lines.extend(["Option description", option.description, ""])
+    recipe_path = f"TSLPatcher recipe: {folder}/{option.ini}"
     if not option.available:
-        return "\n".join(filter(None, [*lines, "This recipe is missing from the archive."]))
+        return "\n".join([*lines, recipe_path, "This recipe is missing from the archive."])
     sections, indexes, source_lines, _ = read_ini(inis[folder][option.ini])
+    message = authored_text(indexes, source_lines, "settings", "confirmmessage")
+    if message and message.casefold() != "n/a":
+        lines.extend(["Install message", message, ""])
+    lines.append(recipe_path)
     loose_files, edits = [], []
     for parts, action, _ in recipe_targets(sections, indexes, source_lines):
         target = "/".join(parts)
@@ -63,7 +70,7 @@ def option_dialog(parent, choices, inis, loose, readme_for):
     layout.addWidget(panes, 1)
     readme = QPlainTextEdit()
     readme.setReadOnly(True)
-    readme.setPlaceholderText("Select a TSLPatcher part to read its installation notes.")
+    readme.setPlaceholderText("No readme.rtf found for this selection.")
     panes.addWidget(readme)
     right = QWidget()
     right_layout = QVBoxLayout(right)
@@ -91,15 +98,14 @@ def option_dialog(parent, choices, inis, loose, readme_for):
     def update_selection():
         selected = listing.selectedItems()
         ok.setEnabled(bool(selected))
-        if not selected:
-            readme.clear()
-            details.clear()
-            return
-        _, folder, option = choices[listing.row(selected[0])]
+        folder, option = choices[listing.row(selected[0])][1:] if selected else ("", None)
         try:
-            readme.setPlainText(readme_for(folder, option) or "No readme is supplied for this part.")
+            readme.setPlainText(readme_for(relative_name(folder, option.folder) if option else folder))
         except (ValueError, OSError) as error:
             readme.setPlainText(f"Readme unavailable: {error}")
+        if not selected:
+            details.clear()
+            return
         try:
             details.setPlainText(choice_details(folder, option, inis, loose))
         except (KeyError, ValueError, OSError) as error:
@@ -227,26 +233,27 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                         recipes[folder, option.ini, option.label] = recipe_metadata(inis, option, str(name), folder)
                     choices.append((folder + " / " + option.label, folder, option))
             choices.extend((label, label, None) for label in loose)
+            entries = {PureWindowsPath(path): entry for path, entry in archive_files(tree)
+                       if entry.name().casefold() == "readme.rtf"
+                       and "__macosx" not in path.casefold().split("/")}
             readmes = {}
 
-            def readme_for(folder, option):
-                if option is None:
+            def readme_for(folder):
+                directory = PureWindowsPath(folder)
+                key = next((p / "readme.rtf" for p in (directory, *directory.parents)
+                            if p / "readme.rtf" in entries), None)
+                if key is None and len(entries) == 1:
+                    key = next(iter(entries))
+                if key is None:
                     return ""
-                entries = patches[folder]
-                paths = {name.casefold(): name for name in entries}
-                for candidate in (relative_name(option.folder, option.info), option.info):
-                    key = paths.get(candidate.casefold())
-                    if key is None:
-                        continue
-                    if (folder, key) not in readmes:
-                        data = self.extract({key: entries[key]})[key].read_bytes()
-                        try:
-                            text = data.decode("utf-8-sig")
-                        except UnicodeDecodeError:
-                            text = data.decode("cp1252", errors="replace")
-                        readmes[folder, key] = rtf_to_text(text) if text.lstrip().startswith("{\\rtf") else text
-                    return readmes[folder, key]
-                return ""
+                if key not in readmes:
+                    data = self.extract({key: entries[key]})[key].read_bytes()
+                    try:
+                        text = data.decode("utf-8-sig")
+                    except UnicodeDecodeError:
+                        text = data.decode("cp1252", errors="replace")
+                    readmes[key] = rtf_to_text(text) if text.lstrip().startswith("{\\rtf") else text
+                return readmes[key]
 
             selected = option_dialog(self._parentWidget(), choices, option_inis, loose, readme_for)
             if not selected:
