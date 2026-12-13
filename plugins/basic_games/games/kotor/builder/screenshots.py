@@ -13,6 +13,9 @@ from PyQt6.QtCore import QStandardPaths, Qt
 from PyQt6.QtGui import QImage, QPainter
 
 
+_WEBP_QUALITY = 50
+
+
 class _DownloadTooLarge(ValueError):
     pass
 
@@ -69,14 +72,21 @@ def _download(url, limit, *, first_frame=False):
 
 def _collect_one(page_id, url, version, cache):
     key = hashlib.sha256(f"{page_id}/{version}".encode()).hexdigest()
-    photo = cache / (key + ".webp")
+    photo = cache / f"{key}.q{_WEBP_QUALITY}.webp"
     record = cache / (key + ".json")
     if photo.is_file() and record.is_file():
         return photo, json.loads(record.read_text(encoding="utf-8"))
+    previous = cache / (key + ".webp")
+    if previous.is_file() and record.is_file():
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            converted = Path(work) / photo.name
+            if QImage(str(previous)).save(str(converted), "WEBP", _WEBP_QUALITY):
+                converted.replace(photo)
+                return photo, json.loads(record.read_text(encoding="utf-8"))
     try:
         page = _download(url, 4 << 20).decode("utf-8", errors="replace")
     except OSError:
-        legacy_photo = photo.with_suffix(".jpg")
+        legacy_photo = cache / (key + ".jpg")
         if legacy_photo.is_file() and record.is_file():
             return legacy_photo, json.loads(record.read_text(encoding="utf-8"))
         raise
@@ -116,7 +126,7 @@ def _collect_one(page_id, url, version, cache):
                 "version": item.get("softwareVersion") or ""}
     with tempfile.TemporaryDirectory(dir=cache) as work:
         temp_image = Path(work) / photo.name
-        if not canvas.save(str(temp_image), "WEBP", 80):
+        if not canvas.save(str(temp_image), "WEBP", _WEBP_QUALITY):
             raise OSError("Could not save WebP preview")
         temp_record = Path(work) / record.name
         temp_record.write_text(json.dumps(metadata), encoding="utf-8")
