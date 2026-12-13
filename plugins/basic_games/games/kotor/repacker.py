@@ -154,3 +154,88 @@ def recipe_options(files: dict[str, Path]) -> list[Option]:
     if not result:
         raise ValueError("namespaces.ini contains no selectable recipes")
     return result
+
+
+@dataclass
+class LooseFile:
+    destination: str
+    source: Path
+    replace: bool
+
+
+def split_recipe(files: dict[str, Path], option: Option, package: Path, metadata=None) -> list[LooseFile]:
+    """files maps archive-relative names under tslpatchdata to extracted source paths."""
+    sections, indexes, lines, encoding = read_ini(files[option.ini])
+    prefix = "" if option.folder == "." else option.folder.rstrip("/") + "/"
+    sources = {name[len(prefix):].casefold(): (name[len(prefix):], path)
+               for name, path in files.items() if name.casefold().startswith(prefix.casefold())}
+    removed = set()
+    loose = {}
+    copy_sections = set()
+    for section, destination in sections.get("installlist", {}).items():
+        entries = sections[section]
+        remaining = False
+        for key, filename in entries.items():
+            if key == "!sourcefolder":
+                continue
+            # Some recipes use install_folderN as an add-only file key (Ixgil the Bith).
+            if not re.fullmatch(r"(file|replace|install_folder)\d+", key):
+                raise ValueError(f"Unrecognized install entry [{section}] {key}")
+            options = sections.get(filename.casefold(), {})
+            target = relative_name(options.get("!destination", destination))
+            if PureWindowsPath(target).suffix.lower() in {".mod", ".rim", ".erf", ".sav"}:
+                remaining = True
+                continue
+            source = relative_name(options.get("!sourcefolder", entries.get("!sourcefolder", ".")),
+                                   options.get("!sourcefile", filename))
+            output = relative_name(target, options.get("!filename", options.get("!saveas", filename)))
+            if output == "." or output.casefold() == "meta.ini" or output.lower().endswith(".patchdata"):
+                raise ValueError(f"Invalid loose-file destination: {output}")
+            if source.casefold() not in sources:
+                raise ValueError(f"Missing loose file {source} in {option.label}")
+            if output.casefold() in loose:
+                raise ValueError(f"Multiple instructions write {output} in {option.label}")
+            replace = options.get("!replacefile", "1" if key.startswith("replace") else "0") == "1"
+            loose[output.casefold()] = LooseFile(output, sources[source.casefold()][1], replace)
+            copy_sections.add(filename.casefold())
+            rows = indexes[section, key]
+            if len(rows) != 1:
+                raise ValueError(f"Duplicate loose-file instruction [{section}] {key}")
+            removed.update(rows)
+        if not remaining:
+            removed.update(indexes["installlist", section])
+
+    residual = any(i not in removed for (section, key), rows in indexes.items()
+                   if section.endswith("list") and not key.startswith("!") for i in rows)
+    if residual:
+        recipe = "".join(line for i, line in enumerate(lines) if i not in removed)
+        # Per-file copy settings can mention the old source name. Only keep it
+        # as an input when another instruction can still use that section.
+        remaining_values = {}
+        for (section, key), rows in indexes.items():
+            # A patch destination names the installed target, not a packaged input.
+            if key != "!destination" and any(i not in removed for i in rows):
+                remaining_values.setdefault(section, []).append(sections[section][key].casefold())
+        values = {value for section, entries in remaining_values.items()
+                  if section not in copy_sections for value in entries}
+        references = "\n".join(value for section, entries in remaining_values.items()
+                               if section not in copy_sections or section in values for value in entries)
+        unknown_lists = any(section.endswith("list") and section not in
+                            {"installlist", "tlklist", "gfflist", "2dalist", "ssflist", "hacklist", "compilelist"}
+                            for section in sections)
+        info_path = next((p for name, p in files.items()
+                          if name.casefold() == relative_name(option.folder, option.info).casefold()), None)
+        with ZipFile(package, "w", ZIP_DEFLATED) as archive:
+            if metadata:
+                archive.writestr(MANIFEST, json.dumps(asdict(metadata), indent=2))
+            archive.writestr("changes.ini", recipe.encode(encoding, errors="surrogateescape"))
+            if info_path:
+                archive.write(info_path, "info.rtf")
+            for key, (name, path) in sources.items():
+                if key in {MANIFEST, "namespaces.ini", "changes.ini", "info.rtf"} or path == files[option.ini]:
+                    continue
+                compiler_input = sections.get("compilelist") and key.endswith((".nss", ".exe", ".dll"))
+                talk_table = sections.get("tlklist") and key.endswith(".tlk")
+                if unknown_lists or compiler_input or talk_table or Path(key).name in references:
+                    archive.write(path, relative_name(name))
+    return list(loose.values())
