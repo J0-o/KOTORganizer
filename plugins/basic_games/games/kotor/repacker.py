@@ -73,6 +73,66 @@ class Option:
     info: str = "info.rtf"
 
 
+MANIFEST = "kotorganizer-package.json"
+
+
+@dataclass
+class RecipeMetadata:
+    recipe_id: str
+    title: str
+    choice: str
+    short_choice: str
+
+
+def recipe_metadata(files, option, mod_name, recipe_folder):
+    title = read_ini(files[option.ini])[0].get("settings", {}).get("windowcaption") or mod_name or "Mod"
+    choice = option.label if option.label != "Default" else ""
+    short = choice
+    if choice and option.folder != ".":
+        short = re.sub(r"^\d+\s*[-._ ]+\s*", "", PureWindowsPath(option.folder).name) or choice
+    elif not choice and PureWindowsPath(recipe_folder).parent.name:
+        short = PureWindowsPath(recipe_folder).parent.name
+    identity = "\0".join((title, recipe_folder, option.ini, option.label)).casefold()
+    return RecipeMetadata(hashlib.sha256(identity.encode("utf-8")).hexdigest(), title, choice, short)
+
+
+def _short_stem(text, limit):
+    words = re.findall(r"[^\W_]+", text)
+    compact = "".join(words).lower()
+    if len(compact) > limit:
+        meaningful = [w for w in words if not re.fullmatch(r"(?:k1|k2|v?\d+)", w, re.I)]
+        compact = "".join(w if w.isupper() and len(w) <= 4 else w[0] for w in meaningful).lower() if len(meaningful) > 1 else compact
+    stem = compact[:limit] or "mod"
+    return "_" + stem if stem.upper() in _DEVICE_NAMES else stem
+
+
+def package_names(metadata):
+    names = {}
+    for info in metadata:
+        stem = _short_stem(info.title, 20)
+        if info.short_choice:
+            choice = re.sub(r"\s+(?:patch|installation)$", "", info.short_choice, flags=re.I)
+            stem += "-" + _short_stem(choice, 14)
+        names.setdefault(stem, []).append(info)
+    return {info.recipe_id: stem + ("-" + info.recipe_id[:8] if len(group) > 1 else "") + ".patchdata"
+            for stem, group in names.items() for info in group}
+
+
+def read_package_metadata(path):
+    try:
+        with ZipFile(path) as archive:
+            member = archive.getinfo(MANIFEST)
+            if member.file_size > 65536:
+                return None
+            info = RecipeMetadata(**json.loads(archive.read(member)))
+            if (all(isinstance(v, str) for v in vars(info).values())
+                    and re.fullmatch(r"[0-9a-f]{64}", info.recipe_id)):
+                return info
+    except (KeyError, ValueError, TypeError, OSError, RuntimeError, BadZipFile):
+        pass
+    return None
+
+
 def recipe_options(files: dict[str, Path]) -> list[Option]:
     names = {name.casefold(): name for name in files}
     if "namespaces.ini" not in names:
