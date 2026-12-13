@@ -33,11 +33,18 @@ def export_metadata(mod_path, catalog):
                 if identifier not in catalog:
                     raise ValueError(f"Unknown MO2 category ID {identifier} in meta.ini")
                 categories[str(identifier)] = catalog[identifier]
-    return {"ini_base64": base64.b64encode(data).decode("ascii"), "categories": categories}
+    try:
+        content = {"ini_text": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        content = {"ini_base64": base64.b64encode(data).decode("ascii")}
+    return {**content, "categories": categories}
 
 
 def restore_metadata(metadata, mod_path, catalog):
-    data = base64.b64decode(metadata["ini_base64"], validate=True)
+    if "ini_text" in metadata:
+        data = metadata["ini_text"].encode("utf-8")
+    else:
+        data = base64.b64decode(metadata["ini_base64"], validate=True)
     value = _category_value(data)
     deferred = []
     if value:
