@@ -2,13 +2,14 @@ import winreg
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QCoreApplication, QDir, Qt, QTimer
+from PyQt6.QtCore import QCoreApplication, QDir, QSettings, Qt, QTimer
 from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 
 from info_tab import KotorInfoTab
 from moddatachecker import KotorModDataCheckerBase
 from patcher_tab import Kotor2PatcherTab
 from patchdata_tab import PatchDataTab
+from patcher_entries import LEGACY_OUTPUT_MARKER
 from sync_tab import Kotor2SyncTab
 from texture_tab import Kotor2TextureTab
 
@@ -249,6 +250,29 @@ class KotorGameMixin:
                         mod_list.showColumn(column)
                         self._organizer.setPersistent(self.name(), "notesColumnInitialized", True)
                         break
+
+        manager = self._organizer.instanceManager()
+        if manager.currentInstance().isPortable():
+            instance_dir = Path(QCoreApplication.applicationDirPath())
+        else:
+            instance_dir = next((Path(d.absolutePath()) for d in manager.globalInstancePaths()
+                                 if d.dirName().casefold() == self._organizer.instanceName().casefold()), None)
+        ini = instance_dir / "ModOrganizer.ini" if instance_dir else None
+        if ini and ini.is_file():
+            settings = QSettings(str(ini), QSettings.Format.IniFormat)
+            key = "Settings/skip_file_suffixes"
+            suffixes = settings.value(key, [".mohidden"])
+            if isinstance(suffixes, str):
+                suffixes = [suffixes] if suffixes else []
+            required = [".patchdata", LEGACY_OUTPUT_MARKER, ".json.mohidden"]
+            additions = [s for s in required if not any(s.endswith(v.casefold()) for v in suffixes if v)]
+            if additions:
+                settings.setValue(key, suffixes + additions)
+                settings.sync()
+                if settings.status() == QSettings.Status.AccessError:
+                    self._logger.warning("Could not save KOTOR patch file exclusions in %s", ini)
+        else:
+            self._logger.warning("Could not locate the MO2 instance INI for KOTOR patch file exclusions")
 
         tab_widget: QTabWidget | None = main_window.findChild(QTabWidget, "tabWidget")
         if not tab_widget:
