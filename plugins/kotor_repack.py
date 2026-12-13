@@ -15,7 +15,7 @@ _shared = Path(__file__).resolve().parent / "basic_games" / "games" / "kotor"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 from moddatachecker import KotorModDataCheckerBase
-from repacker import package_names, recipe_metadata, recipe_options, relative_name, split_recipe
+from repacker import add_only_conflicts, package_names, recipe_metadata, recipe_options, relative_name, split_recipe
 
 
 def archive_files(tree, prefix=""):
@@ -61,6 +61,30 @@ def option_dialog(parent, choices):
     if dialog.exec() and listing.selectedItems():
         return choices[listing.row(listing.selectedItems()[0])]
     return None
+
+
+def choose_add_only_files(parent, conflicts):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Existing add-only files")
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("Check the files you want to include in this mod."))
+    listing = QTreeWidget()
+    listing.setRootIsDecorated(False)
+    listing.setHeaderLabels(["File to include", "Already supplied by"])
+    for destination, providers in sorted(conflicts.items(), key=lambda pair: pair[0].casefold()):
+        item = QTreeWidgetItem(listing, [destination, "\n".join(providers)])
+        item.setCheckState(0, Qt.CheckState.Unchecked)
+    listing.resizeColumnToContents(0)
+    layout.addWidget(listing)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    dialog.resize(850, 430)
+    if not dialog.exec():
+        return None
+    rows = (listing.topLevelItem(i) for i in range(listing.topLevelItemCount()))
+    return {row.text(0) for row in rows if row.checkState(0) == Qt.CheckState.Checked}
 
 
 def source_groups(tree, checker):
@@ -176,6 +200,24 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
             with tempfile.TemporaryDirectory(prefix="kotorganizer-repack-") as work:
                 package = Path(work) / filename
                 assets = split_recipe(files, option, package, info)
+                if any(not asset.replace for asset in assets):
+                    mods = self.organizer.modList()
+                    root = Path(self.organizer.modsPath())
+                    folders = (
+                        (mod if mods.state(mod) & mobase.ModState.ACTIVE else f"{mod} (disabled)", root / mod)
+                        for mod in reversed(list(mods.allModsByProfilePriority()))
+                        if mod.casefold() != str(name).casefold()
+                    )
+                    conflicts = add_only_conflicts(assets, folders)
+                    if conflicts:
+                        included = choose_add_only_files(self._parentWidget(), conflicts)
+                        if included is None:
+                            return mobase.InstallResult.CANCELED
+                        assets = [a for a in assets if a.destination not in conflicts or a.destination in included]
+                        if not assets and not package.exists():
+                            QMessageBox.information(self._parentWidget(), "Repack for MO2",
+                                                    "All files were skipped. There is nothing to install.")
+                            return mobase.InstallResult.CANCELED
                 for asset in assets:
                     output.copy(source_entries[asset.source], asset.destination)
                 if package.exists():
