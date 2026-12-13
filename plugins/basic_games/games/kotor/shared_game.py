@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget
 from info_tab import KotorInfoTab
 from moddatachecker import KotorModDataCheckerBase
 from patcher_tab import Kotor2PatcherTab
+from patchdata_tab import PatchDataTab
 from sync_tab import Kotor2SyncTab
 from texture_tab import Kotor2TextureTab
 
@@ -275,6 +276,12 @@ class KotorGameMixin:
             tab_widget.insertTab(textures_index + 1, self._patcher_tab, "Patcher")
             patcher_index = textures_index + 1
 
+        package_index = next((i for i in range(tab_widget.count())
+                              if tab_widget.tabText(i) == "Patch Data"), None)
+        if package_index is None:
+            self._patchdata_tab = PatchDataTab(main_window, self._organizer, tab_widget.widget(patcher_index))
+            package_index = tab_widget.insertTab(patcher_index + 1, self._patchdata_tab, "Patch Data")
+
         sync_index = None
         for i in range(tab_widget.count()):
             if tab_widget.tabText(i).lower() == "sync":
@@ -282,8 +289,8 @@ class KotorGameMixin:
                 break
         if sync_index is None:
             self._sync_tab = Kotor2SyncTab(main_window, self._organizer, self)
-            tab_widget.insertTab(patcher_index + 1, self._sync_tab, "Sync")
-            sync_index = patcher_index + 1
+            tab_widget.insertTab(package_index + 1, self._sync_tab, "Sync")
+            sync_index = package_index + 1
 
         info_index = None
         for i in range(tab_widget.count()):
