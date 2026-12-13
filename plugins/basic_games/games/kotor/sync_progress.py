@@ -3,7 +3,7 @@ import random
 
 from PyQt6.QtCore import QRect, Qt, QTimer, QUrl
 from PyQt6.QtGui import QColor, QDesktopServices, QFontInfo, QPainter, QPixmap
-from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 
 class SlideView(QWidget):
@@ -51,7 +51,7 @@ class SlideView(QWidget):
         text_area = QRect(0, 0, max(1, bounds.width() - 32), bounds.height())
         height = min(bounds.height(), painter.boundingRect(text_area, int(flags), self.caption).height() + 20)
         bar = QRect(bounds.left(), bounds.bottom() - height + 1, bounds.width(), height)
-        self.link.setGeometry(bar)
+        self.link.setGeometry(bounds)
         painter.fillRect(bar, QColor(0, 0, 0, 180))
         painter.setPen(Qt.GlobalColor.white)
         painter.drawText(bar.adjusted(16, 0, -16, 0), int(flags), self.caption)
@@ -71,6 +71,19 @@ class SyncProgressDialog(QDialog):
         self.status.setFixedHeight(self.status.fontMetrics().height() + self.status.fontMetrics().lineSpacing())
         layout.addWidget(self.status)
         controls = QHBoxLayout()
+        self.navigation = QWidget()
+        arrows = QHBoxLayout(self.navigation)
+        arrows.setContentsMargins(0, 0, 0, 0)
+        for label, arrow, step in (("Previous slide", Qt.ArrowType.LeftArrow, -1),
+                                   ("Next slide", Qt.ArrowType.RightArrow, 1)):
+            button = QToolButton()
+            button.setArrowType(arrow)
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button.clicked.connect(lambda checked=False, step=step: self.advance(step))
+            arrows.addWidget(button)
+        controls.addWidget(self.navigation)
+        self.navigation.hide()
         self.progress = QProgressBar()
         controls.addWidget(self.progress, 1)
         self.stop = QPushButton("Stop")
@@ -78,7 +91,7 @@ class SyncProgressDialog(QDialog):
         controls.addWidget(self.stop)
         layout.addLayout(controls)
         self.slides = []
-        self.index = 0
+        self.index = -1
         self.timer = QTimer(self)
         self.timer.setInterval(5000)
         self.timer.timeout.connect(self.advance)
@@ -95,30 +108,34 @@ class SyncProgressDialog(QDialog):
     def set_slides(self, slides):
         self.slides = list(slides)
         random.shuffle(self.slides)
-        self.index = 0
-        if slides:
-            self.advance()
+        self.index = -1
+        self.advance()
         if self.slides:
             self.view.show()
             self.resize(800, 510)
-            if len(self.slides) > 1:
-                self.timer.start()
 
-    def advance(self):
+    def advance(self, step=1):
+        self.timer.stop()
         while self.slides:
+            self.index = (self.index + step) % len(self.slides)
             data, caption, url = self.slides[self.index]
             image = QPixmap()
             if image.loadFromData(data):
                 self.view.set_slide(image, caption, url)
-                self.index = (self.index + 1) % len(self.slides)
+                multiple = len(self.slides) > 1
+                self.navigation.setVisible(multiple)
+                if multiple:
+                    self.timer.start()
                 return
             self.slides.pop(self.index)
-            self.index = 0
-        self.timer.stop()
+            if step > 0:
+                self.index -= 1
+        self.navigation.hide()
         self.view.hide()
 
     def finish(self):
         self.timer.stop()
+        self.navigation.hide()
         self.slides = []
         self.view.image = QPixmap()
         self.view.hide()
