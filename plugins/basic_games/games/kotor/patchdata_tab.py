@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from patcher_entries import discover_packages
+from patcher_entries import discover_packages, output_name
 from patch_targets import patch_changes
 
 
@@ -17,6 +17,7 @@ class PatchDataTab(QWidget):
     def __init__(self, parent, organizer, patcher):
         super().__init__(parent)
         self.organizer = organizer
+        self.patcher = patcher
         self.packages = []
         self.file_edits = []
         self.tree = QTreeWidget()
@@ -39,6 +40,7 @@ class PatchDataTab(QWidget):
         layout.addWidget(self.empty_notice)
         layout.addWidget(self.tree)
         self.tree.itemExpanded.connect(self.expand_targets)
+        self.tree.currentItemChanged.connect(self.highlight_package)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
@@ -56,6 +58,23 @@ class PatchDataTab(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh()
+
+    def hideEvent(self, event):
+        self.patcher.highlight_mo2_mods()
+        super().hideEvent(event)
+
+    def highlight_package(self):
+        if not self.isVisible():
+            return
+        item = self.package_item()
+        if item is None:
+            self.patcher.highlight_mo2_mods()
+            return
+        package = self.packages[self.tree.indexOfTopLevelItem(item)]
+        source = package.path.parent.name
+        output = output_name(Path(self.organizer.profilePath()), source, package.path.name,
+                             package.metadata.short_choice if package.metadata else None)
+        self.patcher.highlight_mo2_mods(source, output)
 
     def refresh(self):
         current = self.package_item()
@@ -90,6 +109,7 @@ class PatchDataTab(QWidget):
         finally:
             self.tree.blockSignals(False)
         self.empty_notice.setVisible(not self.packages)
+        self.highlight_package()
 
     def package_item(self):
         item = self.tree.currentItem()

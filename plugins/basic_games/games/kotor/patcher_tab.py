@@ -69,7 +69,6 @@ from patcher_constants import (
     ROLE_INSTALL_PATHS,
     ROLE_OVERVIEW_COLOR,
     ROLE_REQUIRED,
-    MO2_MOD_INDEX_ROLE,
 )
 from patcher_delegates import (
     _ModListContainsFileDelegate,
@@ -325,21 +324,8 @@ class Kotor2PatcherTab(QWidget):
         return mod_name
 
 
-    def _find_mo2_mod_model_index(self, model, display_name: str, parent=None):
-        row_count = model.rowCount(parent) if parent is not None else model.rowCount()
-        for row in range(row_count):
-            index = model.index(row, 0, parent) if parent is not None else model.index(row, 0)
-            if str(index.data(Qt.ItemDataRole.DisplayRole) or "") == display_name:
-                return index
-            child = self._find_mo2_mod_model_index(model, display_name, index)
-            if child is not None:
-                return child
-        return None
-
-
-    def _highlight_mo2_mod(self, mod_name: str):
-        mod_name = mod_name.strip()
-        if not mod_name:
+    def highlight_mo2_mods(self, *mod_names):
+        if not mod_names and self._mod_list_highlight_delegate is None:
             return
         mod_list_widget = self.window().findChild(QWidget, "modList")
         if mod_list_widget is None:
@@ -357,20 +343,13 @@ class Kotor2PatcherTab(QWidget):
             if self._mod_list_scrollbar_marker is None or self._mod_list_scrollbar_marker.parent() is not scroll_bar:
                 self._mod_list_scrollbar_marker = _ModListScrollbarMarkerOverlay(mod_list_widget, scroll_bar)
 
-            display_name = self._mo2_mod_display_name(mod_name)
-            model_index = self._find_mo2_mod_model_index(mod_list_widget.model(), display_name)
-            mod_index = None
-            if model_index is not None:
-                try:
-                    mod_index = int(model_index.data(MO2_MOD_INDEX_ROLE))
-                except (TypeError, ValueError):
-                    mod_index = None
-            self._mod_list_highlight_delegate.set_highlighted_mod(display_name, mod_index)
-            self._mod_list_scrollbar_marker.set_highlighted_mod(display_name, mod_index)
+            names = frozenset(self._mo2_mod_display_name(name) for name in mod_names)
+            self._mod_list_highlight_delegate.set_highlighted_mods(names)
+            self._mod_list_scrollbar_marker.set_highlighted_mods(names)
         except Exception as ex:
             if not self._mod_highlight_warning_logged:
                 self._mod_highlight_warning_logged = True
-                logger.debug(f"Unable to highlight MO2 mod list entry for {mod_name}: {ex}")
+                logger.debug(f"Unable to highlight MO2 mod list entries for {mod_names}: {ex}")
 
 
     @staticmethod
@@ -1739,7 +1718,7 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _on_item_clicked(self, item: QTreeWidgetItem, _column: int):
-        self._highlight_mo2_mod(item.text(COL_MOD))
+        self.highlight_mo2_mods(item.text(COL_MOD))
         self._pending_click_entry_key = self._entry_key(item)
         self._click_select_timer.start()
 
@@ -1747,13 +1726,13 @@ class Kotor2PatcherTab(QWidget):
     def _on_current_item_changed(self, item: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None):
         if item is None:
             return
-        self._highlight_mo2_mod(item.text(COL_MOD))
+        self.highlight_mo2_mods(item.text(COL_MOD))
 
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int):
         self._click_select_timer.stop()
         self._pending_click_entry_key = None
-        self._highlight_mo2_mod(item.text(COL_MOD))
+        self.highlight_mo2_mods(item.text(COL_MOD))
         self._show_item_information(item)
 
 

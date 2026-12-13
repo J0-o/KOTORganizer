@@ -13,7 +13,6 @@ from PyQt6.QtWidgets import (
 from patcher_constants import (
     COL_CONFLICTS,
     COL_PRIORITY,
-    MO2_MOD_INDEX_ROLE,
     ROLE_CONFLICT_SORT,
 )
 from ui_theme import mo2_mod_contains_file_color
@@ -113,13 +112,11 @@ class _ModListContainsFileDelegate(QStyledItemDelegate):
     def __init__(self, previous_delegate, parent: QWidget | None = None):
         super().__init__(parent)
         self._previous_delegate = previous_delegate
-        self._highlight_mod_name = ""
-        self._highlight_mod_index: int | None = None
+        self._highlight_mod_names = frozenset()
 
 
-    def set_highlighted_mod(self, mod_name: str, mod_index: int | None):
-        self._highlight_mod_name = mod_name.strip()
-        self._highlight_mod_index = mod_index
+    def set_highlighted_mods(self, names):
+        self._highlight_mod_names = names
         parent = self.parent()
         if isinstance(parent, QWidget):
             if hasattr(parent, "viewport"):
@@ -129,16 +126,8 @@ class _ModListContainsFileDelegate(QStyledItemDelegate):
 
 
     def _matches_highlight(self, index) -> bool:
-        if not self._highlight_mod_name:
-            return False
-        if self._highlight_mod_index is not None:
-            try:
-                if int(index.data(MO2_MOD_INDEX_ROLE)) == self._highlight_mod_index:
-                    return True
-            except (TypeError, ValueError):
-                pass
         name_index = index.sibling(index.row(), 0)
-        return str(name_index.data(Qt.ItemDataRole.DisplayRole) or "") == self._highlight_mod_name
+        return str(name_index.data(Qt.ItemDataRole.DisplayRole) or "") in self._highlight_mod_names
 
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
@@ -155,8 +144,7 @@ class _ModListScrollbarMarkerOverlay(QWidget):
     def __init__(self, mod_list_widget, parent: QWidget):
         super().__init__(parent)
         self._mod_list_widget = mod_list_widget
-        self._highlight_mod_name = ""
-        self._highlight_mod_index: int | None = None
+        self._highlight_mod_names = frozenset()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         parent.installEventFilter(self)
@@ -183,22 +171,13 @@ class _ModListScrollbarMarkerOverlay(QWidget):
         return super().eventFilter(obj, event)
 
 
-    def set_highlighted_mod(self, mod_name: str, mod_index: int | None):
-        self._highlight_mod_name = mod_name.strip()
-        self._highlight_mod_index = mod_index
+    def set_highlighted_mods(self, names):
+        self._highlight_mod_names = names
         self.update()
 
 
     def _matches_highlight(self, index) -> bool:
-        if not self._highlight_mod_name:
-            return False
-        if self._highlight_mod_index is not None:
-            try:
-                if int(index.data(MO2_MOD_INDEX_ROLE)) == self._highlight_mod_index:
-                    return True
-            except (TypeError, ValueError):
-                pass
-        return str(index.data(Qt.ItemDataRole.DisplayRole) or "") == self._highlight_mod_name
+        return str(index.data(Qt.ItemDataRole.DisplayRole) or "") in self._highlight_mod_names
 
 
     def _visible_indices(self, model, parent=None) -> list:
@@ -214,7 +193,7 @@ class _ModListScrollbarMarkerOverlay(QWidget):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if not self._highlight_mod_name:
+        if not self._highlight_mod_names:
             return
         model = self._mod_list_widget.model()
         if model is None:
