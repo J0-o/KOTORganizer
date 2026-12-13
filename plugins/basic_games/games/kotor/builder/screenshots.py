@@ -1,5 +1,6 @@
 ﻿"""Collect the first DeadlyStream gallery image for each mod in a build."""
 import hashlib
+import io
 import json
 import re
 import tempfile
@@ -12,14 +13,57 @@ from PyQt6.QtCore import QStandardPaths, Qt
 from PyQt6.QtGui import QImage, QPainter
 
 
-def _download(url, limit):
+class _DownloadTooLarge(ValueError):
+    pass
+
+
+def _first_gif_frame(stream, header, limit):
+    data = bytearray(header)
+
+    def take(count):
+        if len(data) + count > limit:
+            raise _DownloadTooLarge("First GIF frame exceeded size limit")
+        chunk = stream.read(count)
+        if len(chunk) != count:
+            raise ValueError("Incomplete GIF preview")
+        data.extend(chunk)
+        return chunk
+
+    def color_table(flags):
+        if flags & 0x80:
+            take(3 * (2 << (flags & 7)))
+
+    color_table(take(7)[4])
+    while True:
+        marker = take(1)
+        if marker == b"!":
+            take(1)  # Extension label
+        elif marker == b",":
+            color_table(take(9)[8])
+            take(1)  # LZW minimum code size
+        else:
+            raise ValueError("Expected a GIF image or extension block")
+        while size := take(1)[0]:
+            take(size)
+        if marker == b",":
+            return bytes(data) + b";"
+
+
+def _download(url, limit, *, first_frame=False):
     if urlsplit(url).hostname not in {"deadlystream.com", "www.deadlystream.com"}:
         raise ValueError("Unexpected DeadlyStream URL")
     request = Request(url, headers={"User-Agent": "KOTORganizer/1.0"})
     with urlopen(request, timeout=10) as response:
-        data = response.read(limit + 1)
+        header = response.read(6) if first_frame else b""
+        if header in (b"GIF87a", b"GIF89a"):
+            with io.BufferedReader(response) as stream:
+                return _first_gif_frame(stream, header, limit)
+        size = response.headers.get("Content-Length", "")
+        if size.isdecimal() and int(size) > limit:
+            raise _DownloadTooLarge("Preview download exceeded size limit")
+        data = header + response.read(limit + 1 - len(header))
     if len(data) > limit:
-        raise ValueError("Preview download exceeded size limit")
+        raise _DownloadTooLarge("Preview download exceeded size limit")
     return data
 
 
@@ -50,7 +94,15 @@ def _collect_one(page_id, url, version, cache):
     image_url = first.get("url") if isinstance(first, dict) else first
     if not isinstance(image_url, str) or not image_url:
         return None
-    image = QImage.fromData(_download(image_url, 16 << 20))
+    try:
+        data = _download(image_url, 16 << 20, first_frame=True)
+    except _DownloadTooLarge:
+        thumbnail = first.get("thumbnail") if isinstance(first, dict) else None
+        thumbnail_url = thumbnail.get("url") if isinstance(thumbnail, dict) else thumbnail
+        if not isinstance(thumbnail_url, str) or not thumbnail_url or thumbnail_url == image_url:
+            raise
+        data = _download(thumbnail_url, 16 << 20, first_frame=True)
+    image = QImage.fromData(data)
     if image.isNull():
         raise ValueError("Could not decode gallery image")
     image = image.scaled(960, 540, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
