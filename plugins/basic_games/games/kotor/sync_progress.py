@@ -1,8 +1,8 @@
 ﻿"""Modeless progress and offline screenshot slideshow for Sync."""
 import random
 
-from PyQt6.QtCore import QRect, Qt, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPixmap
+from PyQt6.QtCore import QRect, Qt, QTimer, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QFontInfo, QPainter, QPixmap
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
 
@@ -11,6 +11,27 @@ class SlideView(QWidget):
         super().__init__(parent)
         self.image = QPixmap()
         self.caption = ""
+        self.page = QUrl()
+        self.link = QPushButton(self)
+        self.link.setStyleSheet("background: transparent; border: none;")
+        self.link.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.link.setToolTip("Open mod page on DeadlyStream")
+        self.link.setAutoDefault(False)
+        self.link.clicked.connect(lambda: QDesktopServices.openUrl(self.page))
+        self.link.hide()
+
+    def set_slide(self, image, caption, url):
+        self.image = image
+        self.caption = caption
+        self.page = QUrl(url)
+        self.page.setQuery(None)
+        self.page.setFragment(None)
+        self.link.setDown(False)
+        self.link.setAccessibleName(f"Open mod page for {caption}")
+        self.link.setVisible(self.page.isValid() and self.page.scheme() in {"https", "http"}
+                             and self.page.host() in {"deadlystream.com", "www.deadlystream.com"}
+                             and self.page.path().startswith("/files/file/"))
+        self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -23,12 +44,14 @@ class SlideView(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawPixmap(bounds, self.image)
         font = self.font()
+        font.setPointSizeF(QFontInfo(font).pointSizeF() * 1.5)
         font.setBold(True)
         painter.setFont(font)
         flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextWordWrap
         text_area = QRect(0, 0, max(1, bounds.width() - 32), bounds.height())
         height = min(bounds.height(), painter.boundingRect(text_area, int(flags), self.caption).height() + 20)
         bar = QRect(bounds.left(), bounds.bottom() - height + 1, bounds.width(), height)
+        self.link.setGeometry(bar)
         painter.fillRect(bar, QColor(0, 0, 0, 180))
         painter.setPen(Qt.GlobalColor.white)
         painter.drawText(bar.adjusted(16, 0, -16, 0), int(flags), self.caption)
@@ -83,12 +106,10 @@ class SyncProgressDialog(QDialog):
 
     def advance(self):
         while self.slides:
-            data, caption = self.slides[self.index]
+            data, caption, url = self.slides[self.index]
             image = QPixmap()
             if image.loadFromData(data):
-                self.view.image = image
-                self.view.caption = caption
-                self.view.update()
+                self.view.set_slide(image, caption, url)
                 self.index = (self.index + 1) % len(self.slides)
                 return
             self.slides.pop(self.index)

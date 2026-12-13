@@ -71,7 +71,7 @@ def load_build_slides(path: Path, mods: list[dict]):
                 caption = " ".join(str(mod.get(k) or "") for k in ("mod_name", "version")).strip()
                 if mod.get("author"):
                     caption += f" by {mod['author']}"
-                slides.append((image.read_bytes(), caption))
+                slides.append((image.read_bytes(), caption, str(mod.get("url") or "")))
         return slides
 
 
