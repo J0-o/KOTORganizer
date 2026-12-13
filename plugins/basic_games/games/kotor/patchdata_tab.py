@@ -25,7 +25,7 @@ class PatchDataTab(QWidget):
         self.tree.header().setStretchLastSection(True)
         self.tree.setColumnWidth(0, 325)
         self.tree.setColumnWidth(1, 180)
-        self.summary = QLabel()
+        self.empty_notice = QLabel("No enabled mods contain .patchdata packages.")
         refresh = QPushButton("Refresh")
         runner = QPushButton("Open Patcher")
         runner.clicked.connect(patcher._open_runner_dialog)
@@ -36,7 +36,7 @@ class PatchDataTab(QWidget):
         toolbar.addWidget(runner)
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
-        layout.addWidget(self.summary)
+        layout.addWidget(self.empty_notice)
         layout.addWidget(self.tree)
         self.tree.itemExpanded.connect(self.expand_targets)
         self.timer = QTimer(self)
@@ -89,8 +89,7 @@ class PatchDataTab(QWidget):
             self.tree.setCurrentItem(selected or self.tree.topLevelItem(0))
         finally:
             self.tree.blockSignals(False)
-        self.summary.setText("Packages are listed by source mod priority. Builds follow [PATCHED] output priority." if self.packages
-                             else "No enabled mods contain .patchdata packages.")
+        self.empty_notice.setVisible(not self.packages)
 
     def package_item(self):
         item = self.tree.currentItem()
