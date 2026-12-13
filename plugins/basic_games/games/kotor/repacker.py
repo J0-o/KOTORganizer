@@ -163,6 +163,26 @@ class LooseFile:
     replace: bool
 
 
+def add_only_conflicts(assets, mod_folders):
+    by_folder = {}
+    for asset in assets:
+        if not asset.replace:
+            path = Path(asset.destination)
+            by_folder.setdefault(path.parent, {})[path.name.casefold()] = asset.destination
+    conflicts = {}
+    for label, folder in mod_folders:
+        for parent, names in by_folder.items():
+            try:
+                with os.scandir(folder / parent) as entries:
+                    for entry in entries:
+                        destination = names.get(entry.name.casefold())
+                        if destination and entry.is_file():
+                            conflicts.setdefault(destination, []).append(label)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+    return conflicts
+
+
 def split_recipe(files: dict[str, Path], option: Option, package: Path, metadata=None) -> list[LooseFile]:
     """files maps archive-relative names under tslpatchdata to extracted source paths."""
     sections, indexes, lines, encoding = read_ini(files[option.ini])
