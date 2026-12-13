@@ -1,25 +1,26 @@
 import os
 
 import mobase
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
-    QButtonGroup,
     QDialog,
     QDialogButtonBox,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QRadioButton,
+    QSplitter,
+    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
 
 from basic_games.basic_features import BasicModDataChecker, GlobPatterns
 from basic_games.basic_features.utils import is_directory
+from patcher_entries import is_output_marker
 
 
 
@@ -104,12 +105,12 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
 
     def _cleanup_root(self, filetree: mobase.IFileTree):
-        valid_top = set(self._valid_map.keys()) | {"dialog.tlk", "override", "tslpatchdata"}
+        valid_top = set(self._valid_map.keys()) | {"dialog.tlk", "override", "meta.ini"}
         ignored = self._ignored_exts
         valid_exts = set(ext for exts in self._valid_map.values() for ext in exts)
 
         for entry in list(filetree):
-            if entry.name().lower() in valid_top:
+            if entry.name().lower() in valid_top or is_output_marker(entry.name().lower()):
                 continue
             entry.detach()
 
@@ -132,9 +133,11 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
 
     def dataLooksValid(self, filetree: mobase.IFileTree) -> mobase.ModDataChecker.CheckReturn:
-        tsl_dirs = self._find_dirs_named(filetree, "tslpatchdata")
-        if tsl_dirs:
-            return mobase.ModDataChecker.FIXABLE
+        root_files = {entry.name().lower() for entry in filetree if entry.isFile()}
+        if any(name.endswith(".patchdata") or is_output_marker(name) for name in root_files):
+            return mobase.ModDataChecker.VALID
+        if self._find_dirs_named(filetree, "tslpatchdata"):
+            return mobase.ModDataChecker.INVALID
 
         for directory in self._iter_dirs(filetree):
             if directory.name().lower() in self._restricted_dirs:
@@ -204,7 +207,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                     if entry.name().lower() not in self._valid_map:
                         return mobase.ModDataChecker.FIXABLE
                     continue
-                if entry.name().lower() != "dialog.tlk":
+                if entry.name().lower() not in {"dialog.tlk", "meta.ini"} and not is_output_marker(entry.name().lower()):
                     return mobase.ModDataChecker.FIXABLE
             return mobase.ModDataChecker.VALID
 
@@ -218,141 +221,38 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         return mobase.ModDataChecker.INVALID
 
 
+    def loose_sources(self, filetree):
+        sources = {}
+
+        def collect(node, prefix):
+            if any(self._is_valid_mod_file(entry) for entry in node):
+                label = prefix or "(root)"
+                if label in sources:
+                    label = "./" + label
+                sources[label] = node
+            for entry in node:
+                if is_directory(entry) and not self._is_ignored_source_dir_name(entry.name()):
+                    collect(entry, f"{prefix}/{entry.name()}" if prefix else entry.name())
+
+        collect(filetree, "")
+        return sources
+
+
     def fix(self, filetree: mobase.IFileTree) -> mobase.IFileTree | None:
-        tsl_dirs = self._find_dirs_named(filetree, "tslpatchdata")
-        valid_dirs = []
+        return self.fix_sources(filetree)
 
 
-        def _display_path(node: mobase.IFileTree) -> str:
-            parts = [node.name()]
-            parent = node.parent()
-            while parent is not None and parent.parent() is not None:
-                parts.append(parent.name())
-                parent = parent.parent()
-            parts.reverse()
-            return "/".join(parts)
+    def fix_sources(self, filetree, extract_file=None):
+        if self._find_dirs_named(filetree, "tslpatchdata"):
+            return None
+        loose_mapping = self.loose_sources(filetree)
+        valid_dirs = [node for node in loose_mapping.values() if node != filetree]
 
-
-        def _is_under_tslpatchdata(node: mobase.IFileTree) -> bool:
-            parent = node.parent()
-            while parent is not None:
-                if parent.name().lower() == "tslpatchdata":
-                    return True
-                parent = parent.parent()
-            return False
-
-
-        def _is_ignored_source_dir(node: mobase.IFileTree) -> bool:
-            parent = node.parent()
-            while parent is not None:
-                if self._is_ignored_source_dir_name(parent.name()):
-                    return True
-                parent = parent.parent()
-            return self._is_ignored_source_dir_name(node.name())
-
-
-        def _directory_has_direct_valid_mod_file(node: mobase.IFileTree) -> bool:
-            return any(self._is_valid_mod_file(child) for child in list(node) if not is_directory(child))
-
-
-        def _directory_contains_valid_mod_file(node: mobase.IFileTree) -> bool:
-            for child in list(node):
-                if is_directory(child):
-                    if (
-                        child.name().lower() == "tslpatchdata"
-                        or _is_under_tslpatchdata(child)
-                        or _is_ignored_source_dir(child)
-                    ):
-                        continue
-                    if _directory_contains_valid_mod_file(child):
-                        return True
-                    continue
+        def _iter_valid_loose_moves(node):
+            for child in node:
                 if self._is_valid_mod_file(child):
-                    return True
-            return False
-
-
-        def _has_qualifying_child_directory(node: mobase.IFileTree) -> bool:
-            for child in list(node):
-                if not is_directory(child):
-                    continue
-                if (
-                    child.name().lower() == "tslpatchdata"
-                    or _is_under_tslpatchdata(child)
-                    or _is_ignored_source_dir(child)
-                ):
-                    continue
-                if _directory_contains_valid_mod_file(child):
-                    return True
-            return False
-
-
-        def _move_valid_files_to_override(node: mobase.IFileTree):
-            for child in list(node):
-                if is_directory(child):
-                    if (
-                        child.name().lower() == "tslpatchdata"
-                        or _is_under_tslpatchdata(child)
-                        or _is_ignored_source_dir(child)
-                    ):
-                        continue
-                    _move_valid_files_to_override(child)
-                    continue
-                if self._is_valid_mod_file(child):
-                    if child.name().lower() == "dialog.tlk":
-                        existing = self._find_entry_by_relpath(filetree, child.name())
-                        if existing is not None and existing is not child:
-                            existing.detach()
-                        filetree.move(child, child.name())
-                    else:
-                        destination = f"override/{child.name()}"
-                        existing = self._find_entry_by_relpath(filetree, destination)
-                        if existing is not None and existing is not child:
-                            existing.detach()
-                        filetree.move(child, destination)
-
-
-        def _iter_valid_loose_moves(node: mobase.IFileTree | None):
-            if node is None:
-                for file_node in loose_valid:
-                    if file_node.name().lower() == "dialog.tlk":
-                        yield file_node, "dialog.tlk"
-                    else:
-                        yield file_node, f"override/{file_node.name()}"
-                return
-
-            def _walk(current: mobase.IFileTree):
-                for child in list(current):
-                    if is_directory(child):
-                        if (
-                            child.name().lower() == "tslpatchdata"
-                            or _is_under_tslpatchdata(child)
-                            or _is_ignored_source_dir(child)
-                        ):
-                            continue
-                        yield from _walk(child)
-                        continue
-                    if self._is_valid_mod_file(child):
-                        if child.name().lower() == "dialog.tlk":
-                            yield child, "dialog.tlk"
-                        else:
-                            yield child, f"override/{child.name()}"
-
-            yield from _walk(node)
-
-        for directory in self._iter_dirs(filetree):
-            if directory.parent() is None:
-                continue
-            if (
-                directory.name().lower() == "tslpatchdata"
-                or _is_under_tslpatchdata(directory)
-                or _is_ignored_source_dir(directory)
-            ):
-                continue
-            if _directory_has_direct_valid_mod_file(directory) or (
-                _directory_contains_valid_mod_file(directory) and not _has_qualifying_child_directory(directory)
-            ):
-                valid_dirs.append(directory)
+                    destination = "dialog.tlk" if child.name().lower() == "dialog.tlk" else f"override/{child.name()}"
+                    yield child, destination
 
         root_files = [entry for entry in list(filetree) if not is_directory(entry)]
         loose_valid = [entry for entry in root_files if self._is_valid_mod_file(entry)]
@@ -368,79 +268,16 @@ class KotorModDataCheckerBase(BasicModDataChecker):
             for directory in valid_dirs
             if not (directory.parent() == filetree and directory.name().lower() in self._valid_map)
         ]
-        if top_level_game_dirs and not loose_valid and not tsl_dirs and not extra_valid_dirs:
+        if top_level_game_dirs and not loose_valid and not extra_valid_dirs:
             self._cleanup_root(filetree)
             return filetree
 
-        if tsl_dirs or total_choices > 1:
-            tsl_options: list[str] = []
-            tsl_mapping: dict[str, mobase.IFileTree] = {}
-            loose_options: list[str] = []
-            loose_mapping: dict[str, mobase.IFileTree | None] = {}
-
-            for directory in tsl_dirs:
-                display_name = _display_path(directory) if directory.parent() is not None else directory.name()
-                name = display_name
-                suffix = 2
-                while name in tsl_mapping:
-                    name = f"{display_name} ({suffix})"
-                    suffix += 1
-                tsl_options.append(name)
-                tsl_mapping[name] = directory
-
-            if loose_valid:
-                loose_options.append("(root)")
-                loose_mapping["(root)"] = None
-
-            for directory in valid_dirs:
-                name = _display_path(directory)
-                suffix = 2
-                while name in loose_mapping:
-                    name = f"{_display_path(directory)} ({suffix})"
-                    suffix += 1
-                loose_options.append(name)
-                loose_mapping[name] = directory
-
-
-            def _choose_install_sources(
-                tsl_labels: list[str], loose_labels: list[str]
-            ) -> tuple[str | None, list[str], bool]:
+        if total_choices > 1:
+            def _choose_install_sources(loose_labels: list[str]) -> list[str] | None:
                 dialog = QDialog()
                 dialog.setWindowTitle("Select Install Sources")
+                dialog.resize(800, 450)
                 layout = QVBoxLayout(dialog)
-                layout.addWidget(QLabel("Choose either one TSLPatcher folder or one or more loose-file sources. If more are needed, then install the archive again, as a separate mod."))
-
-                content_row = QHBoxLayout()
-                layout.addLayout(content_row)
-
-                tsl_panel = QWidget(dialog)
-                tsl_layout = QVBoxLayout(tsl_panel)
-                tsl_layout.setContentsMargins(0, 0, 0, 0)
-                tsl_layout.addWidget(QLabel("TSLPatcher folders"))
-                tsl_group = QButtonGroup(dialog)
-                tsl_group.setExclusive(True)
-                tsl_buttons: list[QRadioButton] = []
-                none_button = QRadioButton("None", tsl_panel)
-                tsl_group.addButton(none_button)
-                tsl_layout.addWidget(none_button)
-                tsl_buttons.append(none_button)
-                for label in tsl_labels:
-                    button = QRadioButton(label, tsl_panel)
-                    tsl_group.addButton(button)
-                    tsl_layout.addWidget(button)
-                    tsl_buttons.append(button)
-                if len(tsl_labels) == 1 and not loose_labels:
-                    tsl_buttons[-1].setChecked(True)
-                else:
-                    none_button.setChecked(True)
-                tsl_layout.addStretch(1)
-                content_row.addWidget(tsl_panel, 1)
-
-                separator = QFrame(dialog)
-                separator.setFrameShape(QFrame.Shape.VLine)
-                separator.setFrameShadow(QFrame.Shadow.Sunken)
-                content_row.addWidget(separator)
-
                 loose_panel = QWidget(dialog)
                 loose_layout = QVBoxLayout(loose_panel)
                 loose_layout.setContentsMargins(0, 0, 0, 0)
@@ -478,7 +315,46 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                 controls.addWidget(clear_all_button)
                 controls.addStretch(1)
                 loose_layout.addLayout(controls)
-                content_row.addWidget(loose_panel, 1)
+                split = QSplitter(Qt.Orientation.Horizontal, dialog)
+                split.addWidget(loose_panel)
+                file_panel = QWidget()
+                file_layout = QVBoxLayout(file_panel)
+                file_layout.setContentsMargins(0, 0, 0, 0)
+                file_layout.addWidget(QLabel("Files in selected source"))
+                preview = QListWidget()
+                file_layout.addWidget(preview)
+                split.addWidget(file_panel)
+                layout.addWidget(split)
+                preview_files = []
+
+                def show_files(current, _previous):
+                    preview.clear()
+                    preview_files.clear()
+                    if current is None:
+                        return
+                    files = sorted(_iter_valid_loose_moves(loose_mapping[current.text()]),
+                                   key=lambda pair: pair[0].name().casefold())
+                    for entry, destination in files:
+                        preview_files.append(entry)
+                        item = QListWidgetItem(entry.name(), preview)
+                        item.setToolTip(f"Installs to {destination}")
+
+                def open_file(item):
+                    entry = preview_files[preview.row(item)]
+                    try:
+                        if extract_file is None:
+                            raise RuntimeError("Open this archive through the KOTORganizer installer to preview files.")
+                        path = extract_file(entry)
+                        if not path or not os.path.isfile(path):
+                            raise RuntimeError("MO2 could not extract the selected file.")
+                        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                            raise RuntimeError(f"Windows could not open {entry.name()} with an associated application.")
+                    except Exception as error:
+                        QMessageBox.warning(dialog, "Open file", str(error))
+
+                preview.itemDoubleClicked.connect(open_file)
+                location_list.currentItemChanged.connect(show_files)
+                location_list.setCurrentRow(0)
 
 
                 def _set_loose_checks(state: Qt.CheckState):
@@ -486,30 +362,8 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                         location_list.item(i).setCheckState(state)
 
 
-                def _sync_from_tsl():
-                    tsl_selected = any(button.isChecked() and button is not none_button for button in tsl_buttons)
-                    location_list.setEnabled(not tsl_selected and bool(loose_labels))
-                    select_all_button.setEnabled(not tsl_selected and bool(loose_labels))
-                    clear_all_button.setEnabled(not tsl_selected and bool(loose_labels))
-                    if tsl_selected:
-                        _set_loose_checks(Qt.CheckState.Unchecked)
-
-
-                def _sync_from_loose(item: QListWidgetItem):
-                    if item.checkState() == Qt.CheckState.Checked:
-                        for button in tsl_buttons:
-                            if button.isChecked():
-                                button.setChecked(False)
-                        none_button.setChecked(True)
-                        _sync_from_tsl()
-
-                for button in tsl_buttons:
-                    button.toggled.connect(_sync_from_tsl)
-
-                location_list.itemChanged.connect(_sync_from_loose)
                 select_all_button.clicked.connect(lambda: _set_loose_checks(Qt.CheckState.Checked))
                 clear_all_button.clicked.connect(lambda: _set_loose_checks(Qt.CheckState.Unchecked))
-                _sync_from_tsl()
 
                 buttons = QDialogButtonBox(
                     QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -519,56 +373,26 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                 layout.addWidget(buttons)
 
                 if dialog.exec() == int(QDialog.DialogCode.Accepted):
-                    selected_tsl = next(
-                        (
-                            button.text()
-                            for button in tsl_buttons
-                            if button.isChecked() and button is not none_button
-                        ),
-                        None,
-                    )
-                    selected_loose = [
+                    return [
                         location_list.item(i).text()
                         for i in range(location_list.count())
                         if location_list.item(i).checkState() == Qt.CheckState.Checked
                     ]
-                    return selected_tsl, selected_loose, True
-                return None, [], False
+                return None
 
-            selected_tsl, selected_loose, ok = _choose_install_sources(tsl_options, loose_options)
-            if ok and selected_tsl:
-                selected = tsl_mapping[selected_tsl]
-                filetree.move(selected, "tslpatchdata")
-                for top in list(filetree):
-                    if top.name().lower() != "tslpatchdata":
-                        top.detach()
-                return filetree
-
-            if ok and selected_loose:
+            selected_loose = _choose_install_sources(list(loose_mapping))
+            if selected_loose:
                 chosen_nodes = [loose_mapping[label] for label in selected_loose if label in loose_mapping]
-                if not self._find_dirs_named(filetree, "override"):
-                    filetree.addDirectory("override")
-
                 final_moves: dict[str, mobase.IFileTree] = {}
                 for node in chosen_nodes:
                     for file_node, destination in _iter_valid_loose_moves(node):
                         final_moves[destination.lower()] = file_node
 
-                for destination_key, file_node in final_moves.items():
-                    destination = "dialog.tlk" if destination_key == "dialog.tlk" else f"override/{file_node.name()}"
-                    existing = self._find_entry_by_relpath(filetree, destination)
-                    if existing is not None and existing is not file_node:
-                        existing.detach()
-                    filetree.move(file_node, destination)
-
-                for top in list(filetree):
-                    if top.name().lower() not in {"dialog.tlk", "override"}:
-                        top.detach()
-
-                return filetree
-
-            if ok:
-                return filetree
+                output = filetree.createOrphanTree()
+                for file_node in final_moves.values():
+                    destination = "dialog.tlk" if file_node.name().lower() == "dialog.tlk" else f"override/{file_node.name()}"
+                    output.copy(file_node, destination)
+                return output
 
             return None
 
