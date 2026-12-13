@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import os
 import re
 import tempfile
 from dataclasses import dataclass
@@ -79,8 +80,14 @@ def write_output_marker(output, metadata):
         temp.unlink(missing_ok=True)
 
 
-def output_name(source):
-    return f"[PATCHED] {source}"
+def output_name(source, package_name):
+    # Preserve normal repacker filenames and bound the total length for older packages.
+    stem, suffix = os.path.splitext(package_name)
+    label = source[:24].rstrip()
+    if len(source) > 24 or len(stem) > 36:
+        identity = f"{source.casefold()}/{package_name.casefold()}".encode("utf-8")
+        label += "~" + hashlib.sha256(identity).hexdigest()[:6]
+    return f"[PATCHED] {label} - {stem[:36]}{suffix}"
 
 
 def discover_packages(mods_root, profile_order, active_state, *, require_single=False):
@@ -117,7 +124,7 @@ def collect_patch_entries(
             logger.warning("Cannot read patch package %s: %s", path, exc)
             continue
         entries.append(PatchEntry(
-            priority=order_index.get(output_name(source), order_index[source]),
+            priority=order_index.get(output_name(source, path.name), order_index[source]),
             mod_name=source,
             patch_name=path.name,
             description=parsed.description,

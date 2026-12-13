@@ -917,7 +917,8 @@ class Kotor2PatcherTab(QWidget):
                     continue
                 if (isinstance(owner, dict) and isinstance(owner.get("source"), str)
                         and isinstance(owner.get("patch"), str)
-                        and (folder.name.casefold() == output_name(owner["source"]).casefold()
+                        and (folder.name.casefold() == output_name(owner["source"], owner["patch"]).casefold()
+                             or folder.name.casefold() == f"[patched] {owner['source']}".casefold()
                              or (owner.get("profile") == profile.name and folder.name.endswith(f" ({profile.name})")))):
                     yield folder, owner
 
@@ -951,7 +952,7 @@ class Kotor2PatcherTab(QWidget):
         mods = self._organizer.modList()
         outputs = {}
         for entry in entries:
-            name = output_name(entry.mod_name)
+            name = output_name(entry.mod_name, entry.patch_name)
             path = root / name
             if path in outputs:
                 raise ValueError(f"Two enabled recipes use the same output: {name}")
@@ -1788,7 +1789,7 @@ class Kotor2PatcherTab(QWidget):
         log_path = self._entry_log_path(entry)
         info_text = self._extract_rtf_text(info_path) if info_path else ""
         ini_text = ini_path.read_text(encoding="utf-8", errors="ignore") if ini_path else ""
-        output = output_name(entry.mod_name)
+        output = output_name(entry.mod_name, entry.patch_name)
         marker = existing_output_marker(Path(self._organizer.modsPath()) / output)
         last_run = {}
         if marker.is_file():

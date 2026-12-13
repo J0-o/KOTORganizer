@@ -38,7 +38,7 @@ class RepackerTests(unittest.TestCase):
         self.assertEqual(len(set(package_names([first, collision]).values())), 2)
         split_recipe(self.sources, main, self.package, first)
         mods = self.package.parents[1]
-        generated = output_name("Test")
+        generated = output_name("Test", "renamed.patchdata")
         order = ["Test", "Other", generated]
         def discover():
             return discover_packages(mods, order, {"Test": True})[0]
@@ -49,7 +49,16 @@ class RepackerTests(unittest.TestCase):
         self.assertEqual(after.option_name, "Main Mod Installation")
         entries = collect_patch_entries(mods, order, {"Test": True})
         self.assertEqual(entries[0].priority, 2)
-        self.assertEqual("[PATCHED] Test", generated)
+        self.assertEqual("[PATCHED] Test - renamed.patchdata", generated)
+
+    def test_long_output_names_keep_distinct_sources_and_package_extension(self):
+        source = "A" * 40
+        filename = "example.patchdata"
+        name = output_name(source, filename)
+        self.assertIn(source[:24], name)
+        self.assertTrue(name.endswith(" - " + filename))
+        self.assertNotEqual(name, output_name(source + "B", filename))
+        self.assertLessEqual(len(output_name(source, "a" * 140 + ".patchdata")), 90)
 
     def test_namespaced_loose_only(self):
         self.file("namespaces.ini", "[Namespaces]\nNamespace0=Red\nNamespace1=Blue\n"
@@ -157,7 +166,7 @@ class RepackerTests(unittest.TestCase):
         new.parent.mkdir()
         new.write_bytes(self.package.read_bytes())
         active["New"] = True
-        generated = output_name("Test")
+        generated = output_name("Test", self.package.name)
         moved = [generated, "Second", "New", "Test", "Legacy"]
         visible = discover_packages(mods, moved, active)
         self.assertEqual([p.path for p in visible], [mods / "Second/Another.patchdata",
