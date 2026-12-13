@@ -381,28 +381,35 @@ def _parse_operations(parser: configparser.ConfigParser) -> tuple[TslPatcherOper
 
             if section_type == "install":
                 install_location = ""
-                if key.lower().startswith("install_folder"):
+                referenced_section = _find_section(parser, key)
+                if referenced_section:
                     install_location = _normalize_target(value)
-                    referenced_section = _find_section(parser, key)
-                    if referenced_section and parser.has_section(referenced_section):
-                        for inner_key, inner_value in parser.items(referenced_section):
-                            if not inner_value.strip():
-                                continue
-                            lower_inner = inner_key.lower()
-                            target = _target_from_list_value(inner_key, inner_value)
-                            if lower_inner.startswith(("replace", "file")) and _looks_like_file(target):
-                                action = "replace" if lower_inner.startswith("replace") else "install"
-                                operations.append(
-                                    TslPatcherOperation(
-                                        "file",
-                                        action,
-                                        _join_location_target(install_location, target),
-                                        install_location or "override",
-                                        tuple(),
-                                        referenced_section,
-                                    )
+                    for inner_key, inner_value in parser.items(referenced_section):
+                        if not inner_value.strip():
+                            continue
+                        lower_inner = inner_key.lower()
+                        target = _target_from_list_value(inner_key, inner_value)
+                        if lower_inner.startswith(("replace", "file")) and _looks_like_file(target):
+                            action = "replace" if lower_inner.startswith("replace") else "install"
+                            location = install_location
+                            file_section = _find_section(parser, inner_value)
+                            if file_section:
+                                options = {k.lower(): v for k, v in parser.items(file_section)}
+                                location = _normalize_target(options.get("!destination", location))
+                                target = _normalize_target(options.get("!filename", options.get("!saveas", target)))
+                                if "!replacefile" in options:
+                                    action = "replace" if options["!replacefile"] == "1" else "install"
+                            operations.append(
+                                TslPatcherOperation(
+                                    "file",
+                                    action,
+                                    _join_location_target(location, target),
+                                    location or "override",
+                                    tuple(),
+                                    referenced_section,
                                 )
-                        continue
+                            )
+                    continue
                 target = _target_from_list_value(key, value)
                 if _looks_like_file(target):
                     action = "replace" if key.lower().startswith("replace") else "install"
