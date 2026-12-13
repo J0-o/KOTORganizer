@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from archive_service import ArchiveService
-from kson_io import BUILD_SUFFIX, load_kson, load_kson_bytes
+from kson_io import BUILD_SUFFIX, load_build_slides, load_kson, load_kson_bytes
 from sync_installer import install_kson_build
 
 
@@ -230,6 +230,7 @@ class _FetchWorker(QObject):
         return timestamp, name
 
 class _SyncWorker(QObject):
+    slides_ready = pyqtSignal(object)
     mods_cleared = pyqtSignal()
     progress = pyqtSignal(int, int, str, str)
     finished = pyqtSignal(object)
@@ -252,6 +253,14 @@ class _SyncWorker(QObject):
 
     def run(self):
         try:
+            preview_warning = ""
+            try:
+                manifest = load_kson(self._kson_path)
+                selected = manifest.get("_selected_kson_name", "")
+                if selected and Path(selected).name == selected and selected.lower().endswith(BUILD_SUFFIX):
+                    self.slides_ready.emit(load_build_slides(self._profile_path / selected, manifest.get("mods", [])))
+            except Exception as exc:
+                preview_warning = f"Slideshow unavailable: {exc}"
             result = install_kson_build(
                 self._kson_path,
                 self._downloads_path,
@@ -262,6 +271,8 @@ class _SyncWorker(QObject):
                 categories_path=self._categories_path,
                 mods_cleared=self.mods_cleared.emit,
             )
+            if preview_warning:
+                result.warnings.append(preview_warning)
             self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(str(exc))

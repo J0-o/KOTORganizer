@@ -36,6 +36,7 @@ from hash_utils import file_hash
 from kson_io import BUILD_SUFFIX, load_kson
 from mega_download import completed_mega_download, is_mega_url
 from sync_installer import SyncInstallResult
+from sync_progress import SyncProgressDialog
 from sync_workers import (
     _DownloadedValidationWorker,
     _FetchWorker,
@@ -134,6 +135,7 @@ class Kotor2SyncTab(QWidget):
         self._sync_temp_kson_path: Path | None = None
         self._sync_progress_lines: list[str] = []
         self._sync_busy = False
+        self._progress_window = SyncProgressDialog(self, self._stop_downloads)
         self._validated_for_sync = False
         self._download_missing_available = False
 
@@ -763,6 +765,8 @@ class Kotor2SyncTab(QWidget):
             return
         if self._sync_worker is not None:
             self._sync_worker.cancel()
+            self._progress_window.stop.setEnabled(False)
+            self._progress_window.status.setText("Stopping after the current mod…")
             self._stop_download_btn.setEnabled(False)
             self._summary_label.setText("Stopping sync...")
             self._details.appendPlainText("\nStopping sync after the current mod...")
@@ -1330,6 +1334,11 @@ class Kotor2SyncTab(QWidget):
 
 
     def _sync_validated_build(self):
+        if self._sync_busy:
+            self._progress_window.showNormal()
+            self._progress_window.raise_()
+            self._progress_window.activateWindow()
+            return
         if not self._validated_for_sync or self._sync_thread is not None or self._sync_busy or self._validation_thread is not None:
             return
         kson_path = self._cache_path()
@@ -1367,6 +1376,7 @@ class Kotor2SyncTab(QWidget):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._update_sync_progress)
+        worker.slides_ready.connect(self._progress_window.set_slides)
         worker.mods_cleared.connect(self._refresh_cleared_mods, Qt.ConnectionType.BlockingQueuedConnection)
         worker.finished.connect(self._finish_sync)
         worker.failed.connect(self._fail_sync)
@@ -1383,6 +1393,7 @@ class Kotor2SyncTab(QWidget):
         self._stop_download_btn.setEnabled(True)
         self._details.setPlainText("Starting sync...")
         _log_info("Sync started.")
+        self._progress_window.start()
         thread.start()
 
     def _refresh_cleared_mods(self):
@@ -1391,6 +1402,10 @@ class Kotor2SyncTab(QWidget):
         _refresh_mo2_now(self._organizer, self)
 
     def _update_sync_progress(self, current: int, total: int, mod_name: str, status: str):
+        self._progress_window.progress.setRange(0, total)
+        self._progress_window.progress.setValue(max(0, current - 1))
+        if self._progress_window.stop.isEnabled():
+            self._progress_window.status.setText(f"{current}/{total} · {mod_name} — {status}")
         self._summary_label.setText(f"Syncing {current}/{total}: {mod_name}")
         self._sync_progress_lines.append(f"[{current}/{total}] {mod_name}: {status}")
         self._sync_progress_lines = self._sync_progress_lines[-80:]
@@ -1398,6 +1413,9 @@ class Kotor2SyncTab(QWidget):
         self._details.verticalScrollBar().setValue(self._details.verticalScrollBar().maximum())
 
     def _finish_sync(self, result: SyncInstallResult):
+        self._progress_window.progress.setValue(result.mod_count)
+        self._progress_window.status.setText("Finalizing installed mods…")
+        self._progress_window.stop.setEnabled(False)
         details = [f"Synced {result.mod_count} mod(s).", f"Updated: {Path(self._organizer.profilePath()) / 'modlist.txt'}"]
         if result.warnings:
             details.extend(["", "Warnings:", *result.warnings[:30]])
@@ -1410,6 +1428,7 @@ class Kotor2SyncTab(QWidget):
         QTimer.singleShot(750, lambda: self._run_post_sync_steps(result.pending_categories))
 
     def _fail_sync(self, message: str):
+        self._progress_window.finish()
         stopped = "stopped" in message.lower()
         self._details.setPlainText(message if stopped else f"Sync failed:\n{message}")
         self._summary_label.setText("Sync stopped" if stopped else "Sync failed")
@@ -1454,6 +1473,7 @@ class Kotor2SyncTab(QWidget):
         patcher_tab = getattr(self._game, "_patcher_tab", None)
         run_after_sync = getattr(patcher_tab, "run_after_sync", None)
         if not callable(run_after_sync):
+            self._progress_window.finish()
             _log_warning("Patcher tab is not available after sync.")
             self._sync_busy = False
             self._update_sync_button_state()
@@ -1461,24 +1481,27 @@ class Kotor2SyncTab(QWidget):
             return
 
         self._summary_label.setText("Running patcher")
+        self._progress_window.status.setText("Running patcher…")
         self._details.appendPlainText("\nRunning patcher...")
         try:
             run_after_sync()
             self._details.appendPlainText("Patcher finished.")
+            self._progress_window.status.setText("Resolving texture conflicts…")
             self._run_texture_auto_fix_after_sync()
             self._summary_label.setText("Sync, patcher, and texture autofix complete")
         except Exception as exc:
             self._summary_label.setText("Sync complete; post-sync step failed")
             self._details.appendPlainText(f"Post-sync step failed:\n{exc}")
             _log_warning(f"Post-sync step failed: {exc}")
+        self._progress_window.finish()
         self._sync_busy = False
         self._update_sync_button_state()
         self._refresh_related_tabs()
 
     def _update_sync_button_state(self):
+        self._sync_btn.setText("Sync Progress" if self._sync_busy else "Sync")
         self._sync_btn.setEnabled(
-            self._validated_for_sync
-            and not self._sync_busy
+            self._sync_busy or self._validated_for_sync
             and self._sync_thread is None
             and self._fetch_thread is None
             and self._validation_thread is None
