@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -20,13 +21,14 @@ def _require_build_name(path: Path):
 
 def load_kson(path: Path) -> dict:
     _require_build_name(path)
-    data = path.read_bytes()
-    if not data.startswith(_SEVEN_ZIP_SIGNATURE):
-        return _decode_json(data, path.name)
+    with path.open("rb") as stream:
+        signature = stream.read(len(_SEVEN_ZIP_SIGNATURE))
+        if signature != _SEVEN_ZIP_SIGNATURE:
+            return _decode_json(signature + stream.read(), path.name)
     dll_path = _seven_zip_dll()
     with ArchiveReader(path, dll_path=dll_path) as archive:
-        files = [entry for entry in archive.entries() if not entry.is_directory]
-        if len(files) != 1 or Path(files[0].path).suffix.casefold() != ".json":
+        files = [entry for entry in archive.entries() if not entry.is_directory and entry.suffix == ".json"]
+        if len(files) != 1:
             raise RuntimeError(f"{path.name} must contain exactly one JSON file")
         return _decode_json(archive.extract_entry(files[0].index), files[0].path)
 
@@ -41,15 +43,49 @@ def load_kson_bytes(data: bytes, source_name: str) -> dict:
         return load_kson(path)
 
 
-def write_kson(path: Path, payload: dict) -> Path:
+def load_build_slides(path: Path, mods: list[dict]):
+    selected = [m for m in mods if re.fullmatch(r"previews/[0-9]+\.jpg", str(m.get("preview", "")))]
+    if not selected or not path.is_file():
+        return []
+    with tempfile.TemporaryDirectory(prefix="kotorganizer_slides_") as work:
+        root = Path(work)
+        with ArchiveReader(path, dll_path=_seven_zip_dll()) as archive:
+            # Only unpack the known layout into this private directory.
+            for entry in archive.entries():
+                name = entry.path.replace("\\", "/")
+                if not (re.fullmatch(r"previews/[0-9]+\.jpg", name) or
+                        (entry.is_directory and name == "previews") or
+                        (Path(name).name == name and entry.suffix == ".json")):
+                    return []
+            (root / "previews").mkdir()
+            archive.extract_all(root)
+        images = {}
+        slides = []
+        for mod in selected:
+            name = mod["preview"]
+            if name not in images and (root / name).is_file():
+                images[name] = (root / name).read_bytes()
+            if name in images:
+                caption = " ".join(str(mod.get(k) or "") for k in ("mod_name", "version")).strip()
+                if mod.get("author"):
+                    caption += f" by {mod['author']}"
+                slides.append((images[name], caption))
+        return slides
+
+
+def write_kson(path: Path, payload: dict, images=None) -> Path:
     output_path = path.with_suffix(BUILD_SUFFIX)
     temp_output_path = output_path.with_name(f"{output_path.name}.tmp")
     with tempfile.TemporaryDirectory(prefix="kotorganizer_kson_write_") as temp_dir:
         json_path = Path(temp_dir) / f"{output_path.stem}.json"
         json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        entry = ArchiveEntryInput.from_path(json_path)
+        entries = [ArchiveEntryInput.from_path(json_path)]
+        for member, image in (images or {}).items():
+            entry = ArchiveEntryInput.from_path(image)
+            entry.archive_path = member
+            entries.append(entry)
         try:
-            write_7z(temp_output_path, [entry], _seven_zip_dll(), compression_level=9)
+            write_7z(temp_output_path, entries, _seven_zip_dll(), compression_level=9)
             temp_output_path.replace(output_path)
         finally:
             temp_output_path.unlink(missing_ok=True)

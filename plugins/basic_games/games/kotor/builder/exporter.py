@@ -106,9 +106,7 @@ def build_instruction_set(
         except Exception as exc:
             skipped.append(f"{mod.mod_name}: {exc}")
 
-    if progress:
-        progress(total, total, "Writing output", str(output_path))
-    output_path = write_kson(output_path, payload)
+    output_path = _write_build(output_path, payload, warnings, progress)
     return BuildResult(output_path=output_path, mod_count=len(payload["mods"]), skipped=skipped, warnings=warnings)
 
 
@@ -116,6 +114,7 @@ def build_initial_instruction_set(
     game_name: str,
     output_path: Path,
     mods: list[InitialBuildMod],
+    progress=None,
 ) -> BuildResult:
     payload = {
         "format": "kotor-builder-instructions",
@@ -144,8 +143,22 @@ def build_initial_instruction_set(
                 "actions": [],
             }
         )
-    output_path = write_kson(output_path, payload)
-    return BuildResult(output_path=output_path, mod_count=len(payload["mods"]), skipped=[], warnings=[])
+    warnings = []
+    output_path = _write_build(output_path, payload, warnings, progress)
+    return BuildResult(output_path=output_path, mod_count=len(payload["mods"]), skipped=[], warnings=warnings)
+
+
+def _write_build(path, payload, warnings, progress):
+    images = {}
+    try:
+        from .screenshots import collect_screenshots
+        images = collect_screenshots(payload["mods"], warnings, progress)
+    except (ImportError, OSError) as exc:
+        warnings.append(f"Screenshot collection unavailable: {exc}")
+    if progress:
+        total = len(payload["mods"])
+        progress(total, total, "Writing output", str(path))
+    return write_kson(path, payload, images)
 
 
 

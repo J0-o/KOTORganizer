@@ -3,7 +3,7 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import QTreeWidgetItem
 
-from .exporter import BuildInputMod, build_instruction_set
+from .exporter import BuildInputMod, InitialBuildMod, build_initial_instruction_set, build_instruction_set
 
 
 
@@ -33,7 +33,7 @@ class _BuildWorker(QObject):
     failed = pyqtSignal(str)
 
 
-    def __init__(self, game_name: str, output_path: Path, mods: list[BuildInputMod], tslpatch_order_path: Path,
+    def __init__(self, game_name: str, output_path: Path, mods: list[BuildInputMod] | list[InitialBuildMod], tslpatch_order_path: Path,
                  categories_path: Path):
         super().__init__()
         self._game_name = game_name
@@ -45,6 +45,10 @@ class _BuildWorker(QObject):
 
     def run(self):
         try:
+            if self._mods and isinstance(self._mods[0], InitialBuildMod):
+                self.finished.emit(build_initial_instruction_set(self._game_name, self._output_path, self._mods,
+                                                                 progress=self.progress.emit))
+                return
             self.finished.emit(
                 build_instruction_set(
                     self._game_name,

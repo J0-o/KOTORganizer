@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .exporter import BuildInputMod, InitialBuildMod, build_initial_instruction_set
+from .exporter import BuildInputMod, InitialBuildMod
 from .full_build_parser import BuildModEntry as _BuildModEntry
 from .full_build_parser import canonical_url as _canonical_url
 from .kotor_repo import (
@@ -1398,22 +1398,7 @@ class KotorBuilderWindow(QWidget):
             )
             if not selected:
                 return
-            try:
-                result = build_initial_instruction_set(self._game.gameShortName(), Path(selected), initial_mods)
-            except Exception as exc:
-                self._details.setPlainText(f"Initial KSON build failed:\n{exc}")
-                QMessageBox.critical(self, "Initial KSON Failed", str(exc))
-                return
-            self._details.setPlainText(
-                "\n".join(
-                    [
-                        f"Wrote {result.mod_count} initial mod(s) to:",
-                        str(result.output_path),
-                        "",
-                        "This KSON was generated from downloaded archive metadata and contains no installed-file actions yet.",
-                    ]
-                )
-            )
+            self._start_build_worker(Path(selected), initial_mods)
             return
 
         output_path = self._default_build_output_path()
@@ -1436,7 +1421,7 @@ class KotorBuilderWindow(QWidget):
             run_unhide_all_for_build()
 
 
-    def _start_build_worker(self, output_path: Path, valid_mods: list[BuildInputMod]):
+    def _start_build_worker(self, output_path: Path, valid_mods: list[BuildInputMod] | list[InitialBuildMod]):
         if self._build_thread is not None:
             return
         thread = QThread(self)
