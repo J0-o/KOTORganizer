@@ -79,27 +79,20 @@ def write_output_marker(output, metadata):
         temp.unlink(missing_ok=True)
 
 
-def output_name(profile, source, patch, short_choice=None):
-    label = source if patch.casefold() in {"default", f"{source}.patchdata".casefold()} else f"{source} - {patch}"
-    if short_choice is not None:
-        label = f"{source} — {short_choice}" if short_choice else source
-    label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", label)
-    return f"[PATCHED] {label} ({profile.name})"
+def output_name(source):
+    return f"[PATCHED] {source}"
 
 
-def output_rank(order_index, profile, source, patch, info=None):
-    name = output_name(profile, source, patch, info.short_choice if info else None)
-    return order_index.get(name, order_index.get(source, -1))
-
-
-def discover_packages(mods_root, profile_order, active_state):
+def discover_packages(mods_root, profile_order, active_state, *, require_single=False):
     packages = []
     for name in profile_order:
         if not active_state.get(name) or name.casefold().startswith("[patched]"):
             continue
-        for path in sorted((mods_root / name).glob("*.patchdata")):
-            if path.is_file():
-                packages.append(Package(path, read_package_metadata(path)))
+        paths = sorted(p for p in (mods_root / name).glob("*.patchdata") if p.is_file())
+        if require_single and len(paths) > 1:
+            raise ValueError(f"{name} contains multiple .patchdata files. Install each option as a separate mod.")
+        for path in paths:
+            packages.append(Package(path, read_package_metadata(path)))
     return packages
 
 
@@ -107,13 +100,13 @@ def collect_patch_entries(
     mods_root: Path,
     profile_order: list[str],
     active_state: dict[str, bool],
-    profile_path: Path | None = None,
+    *, require_single=False,
 ) -> list[PatchEntry]:
     if not mods_root.exists():
         return []
 
     order_index = {name: index for index, name in enumerate(profile_order)}
-    packages = discover_packages(mods_root, profile_order, active_state)
+    packages = discover_packages(mods_root, profile_order, active_state, require_single=require_single)
     entries = []
     for package in packages:
         path = package.path
@@ -124,7 +117,7 @@ def collect_patch_entries(
             logger.warning("Cannot read patch package %s: %s", path, exc)
             continue
         entries.append(PatchEntry(
-            priority=output_rank(order_index, profile_path or Path("Default"), source, path.name, package.metadata),
+            priority=order_index.get(output_name(source), order_index[source]),
             mod_name=source,
             patch_name=path.name,
             description=parsed.description,

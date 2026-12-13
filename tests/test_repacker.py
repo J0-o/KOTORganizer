@@ -38,7 +38,7 @@ class RepackerTests(unittest.TestCase):
         self.assertEqual(len(set(package_names([first, collision]).values())), 2)
         split_recipe(self.sources, main, self.package, first)
         mods = self.package.parents[1]
-        generated = output_name(self.root, "Test", self.package.name, "Main")
+        generated = output_name("Test")
         order = ["Test", "Other", generated]
         def discover():
             return discover_packages(mods, order, {"Test": True})[0]
@@ -47,9 +47,9 @@ class RepackerTests(unittest.TestCase):
         after = discover()
         self.assertEqual(after.key, before.key)
         self.assertEqual(after.option_name, "Main Mod Installation")
-        entries = collect_patch_entries(mods, order, {"Test": True}, self.root)
+        entries = collect_patch_entries(mods, order, {"Test": True})
         self.assertEqual(entries[0].priority, 2)
-        self.assertEqual(output_name(self.root, "Test", after.path.name, after.metadata.short_choice), generated)
+        self.assertEqual("[PATCHED] Test", generated)
 
     def test_namespaced_loose_only(self):
         self.file("namespaces.ini", "[Namespaces]\nNamespace0=Red\nNamespace1=Blue\n"
@@ -157,17 +157,19 @@ class RepackerTests(unittest.TestCase):
         new.parent.mkdir()
         new.write_bytes(self.package.read_bytes())
         active["New"] = True
-        generated = output_name(self.root, "Test", self.package.name)
+        generated = output_name("Test")
         moved = [generated, "Second", "New", "Test", "Legacy"]
         visible = discover_packages(mods, moved, active)
         self.assertEqual([p.path for p in visible], [mods / "Second/Another.patchdata",
                          mods / "Second/Extra.patchdata", new, self.package])
-        entries = collect_patch_entries(mods, moved, active, self.root)
+        entries = collect_patch_entries(mods, moved, active)
         self.assertTrue(all(e.mod_name != "Legacy" for e in entries))
         run = [e for e in sorted(entries, key=lambda e: e.priority)]
         self.assertEqual([e.package for e in run], [self.package, mods / "Second/Another.patchdata",
                                                    mods / "Second/Extra.patchdata", new])
+        with self.assertRaisesRegex(ValueError, "Second contains multiple"):
+            collect_patch_entries(mods, moved, active, require_single=True)
         active["Second"] = False
         self.assertEqual([p.path for p in discover_packages(mods, moved, active)], [new, self.package])
-        self.assertEqual([e.package for e in collect_patch_entries(mods, moved, active, self.root)],
+        self.assertEqual([e.package for e in collect_patch_entries(mods, moved, active)],
                          [new, self.package])

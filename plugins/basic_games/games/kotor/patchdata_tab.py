@@ -90,8 +90,7 @@ class PatchDataTab(QWidget):
             return
         package = self.packages[self.tree.indexOfTopLevelItem(item)]
         source = package.path.parent.name
-        output = output_name(Path(self.organizer.profilePath()), source, package.path.name,
-                             package.metadata.short_choice if package.metadata else None)
+        output = output_name(source)
         self.patcher.highlight_mo2_mods(source, output)
 
     def refresh(self):

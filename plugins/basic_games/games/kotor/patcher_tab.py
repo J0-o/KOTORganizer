@@ -527,7 +527,7 @@ class Kotor2PatcherTab(QWidget):
         self.schedule_refresh()
 
 
-    def _collect_patch_entries(self) -> list[_PatcherEntry]:
+    def _collect_patch_entries(self, *, require_single=False) -> list[_PatcherEntry]:
         profile = Path(self._organizer.profilePath())
         self._json_path = profile / "tslpatch_order.json"
         mods_root = Path(self._organizer.modsPath())
@@ -537,7 +537,7 @@ class Kotor2PatcherTab(QWidget):
             mod_name: bool(mod_list.state(mod_name) & mobase.ModState.ACTIVE)
             for mod_name in order
         }
-        entries = collect_patch_entries(mods_root, order, active_state, profile)
+        entries = collect_patch_entries(mods_root, order, active_state, require_single=require_single)
         self._ensure_patcher_category(entries)
         return entries
 
@@ -915,9 +915,10 @@ class Kotor2PatcherTab(QWidget):
                 except (ValueError, OSError) as exc:
                     logger.warning("Skipping unreadable output marker %s: %s", marker, exc)
                     continue
-                if (isinstance(owner, dict) and owner.get("profile") == profile.name and isinstance(owner.get("source"), str)
+                if (isinstance(owner, dict) and isinstance(owner.get("source"), str)
                         and isinstance(owner.get("patch"), str)
-                        and folder.name.casefold() == output_name(profile, owner["source"], owner["patch"], owner.get("short_choice")).casefold()):
+                        and (folder.name.casefold() == output_name(owner["source"]).casefold()
+                             or (owner.get("profile") == profile.name and folder.name.endswith(f" ({profile.name})")))):
                     yield folder, owner
 
 
@@ -950,8 +951,7 @@ class Kotor2PatcherTab(QWidget):
         mods = self._organizer.modList()
         outputs = {}
         for entry in entries:
-            name = output_name(profile, entry.mod_name, entry.patch_name,
-                               entry.metadata.short_choice if entry.metadata else None)
+            name = output_name(entry.mod_name)
             path = root / name
             if path in outputs:
                 raise ValueError(f"Two enabled recipes use the same output: {name}")
@@ -973,7 +973,6 @@ class Kotor2PatcherTab(QWidget):
                 mods.setActive(name, False)
 
         placements = []
-        anchors = {}
         created = False
         for path, entry in outputs.items():
             name = path.name
@@ -1001,8 +1000,7 @@ class Kotor2PatcherTab(QWidget):
                         pass
             write_output_marker(path, dict(owner, positioned=not pending))
             if pending:
-                placements.append((path, anchors.get(entry.mod_name, entry.mod_name), owner))
-            anchors[entry.mod_name] = name
+                placements.append((path, entry.mod_name, owner))
         # createMod writes the folder but the profile's mod indices require a refresh.
         if created or any(mods.priority(path.name) < 0 for path, _, _ in placements):
             self._organizer.refresh()
@@ -1288,7 +1286,11 @@ class Kotor2PatcherTab(QWidget):
     def _run_patcher(self):
         if self._building:
             return
-        self._entries = self._collect_patch_entries()
+        try:
+            self._entries = self._collect_patch_entries(require_single=True)
+        except ValueError as error:
+            self._set_status_text(str(error))
+            return
         self._rebuild_tree_from_entries()
         enabled_entries = sorted(self._entries, key=lambda entry: entry.priority)
 
@@ -1780,8 +1782,7 @@ class Kotor2PatcherTab(QWidget):
         log_path = self._entry_log_path(entry)
         info_text = self._extract_rtf_text(info_path) if info_path else ""
         ini_text = ini_path.read_text(encoding="utf-8", errors="ignore") if ini_path else ""
-        output = output_name(Path(self._organizer.profilePath()), entry.mod_name, entry.patch_name,
-                             entry.metadata.short_choice if entry.metadata else None)
+        output = output_name(entry.mod_name)
         marker = existing_output_marker(Path(self._organizer.modsPath()) / output)
         last_run = {}
         if marker.is_file():
