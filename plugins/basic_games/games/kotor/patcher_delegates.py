@@ -1,4 +1,4 @@
-from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtCore import QEvent, QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QPainter, QPalette
 from PyQt6.QtWidgets import (
     QStyle,
@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
     QStyleOptionSlider,
     QTreeWidget,
     QTreeWidgetItem,
+    QToolTip,
     QWidget,
 )
 
@@ -113,6 +114,10 @@ class _ModListContainsFileDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self._previous_delegate = previous_delegate
         self._highlight_mod_names = frozenset()
+        self.indicators = {}
+        self.icons = {
+            "package": parent.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon),
+        }
 
 
     def set_highlighted_mods(self, names):
@@ -130,13 +135,43 @@ class _ModListContainsFileDelegate(QStyledItemDelegate):
         return str(name_index.data(Qt.ItemDataRole.DisplayRole) or "") in self._highlight_mod_names
 
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
+    def _icons_for_cell(self, rect, index):
+        if index.column() != 0:
+            return []
+        entries = self.indicators.get(index.data(Qt.ItemDataRole.DisplayRole), {})
+        size = min(16, rect.height() - 2)
+        if not entries or size < 1 or rect.width() < (size + 3) * len(entries) + 24:
+            return []
+        x = rect.right() - (size + 3) * len(entries)
+        y = rect.y() + (rect.height() - size) // 2
+        return [(QRect(x + i * (size + 3), y, size, size), self.icons[kind], tip)
+                for i, (kind, tip) in enumerate(entries.items())]
+
+    def helpEvent(self, event, view, option, index):
+        for rect, _, tip in self._icons_for_cell(option.rect, index):
+            if rect.contains(event.pos()):
+                QToolTip.showText(event.globalPos(), tip, view.viewport(), rect)
+                return True
         if self._previous_delegate is not None:
-            self._previous_delegate.paint(painter, option, index)
+            return self._previous_delegate.helpEvent(event, view, option, index)
+        return super().helpEvent(event, view, option, index)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
+        icons = self._icons_for_cell(option.rect, index)
+        native_option = option
+        if icons:
+            native_option = QStyleOptionViewItem(option)
+            rect = QRect(option.rect)
+            rect.setRight(icons[0][0].left() - 2)
+            native_option.rect = rect
+        if self._previous_delegate is not None:
+            self._previous_delegate.paint(painter, native_option, index)
         else:
-            super().paint(painter, option, index)
+            super().paint(painter, native_option, index)
         if self._matches_highlight(index):
             painter.fillRect(option.rect, mo2_mod_contains_file_color())
+        for rect, icon, _ in icons:
+            icon.paint(painter, rect)
 
 
 

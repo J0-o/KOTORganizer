@@ -32,6 +32,7 @@ from patcher_entries import PatchEntry as _PatcherEntry
 from patcher_entries import collect_patch_entries
 from patcher_entries import existing_output_marker, is_output_marker, output_name, write_output_marker
 from patch_workspace import PatchWorkspace
+from modlist_indicators import ModListIndicators
 from patch_targets import patch_changes
 from repacker import expand_package
 from ui_theme import (
@@ -205,6 +206,12 @@ class Kotor2PatcherTab(QWidget):
         self._mod_highlight_warning_logged = False
         self._mod_list_highlight_delegate: _ModListContainsFileDelegate | None = None
         self._mod_list_scrollbar_marker: _ModListScrollbarMarkerOverlay | None = None
+        self.mod_indicators = ModListIndicators(self, organizer, game)
+        self.mod_indicators.updated.connect(self._update_mod_indicators)
+        mod_list_view = self.window().findChild(QWidget, "modList")
+        if mod_list_view is not None and mod_list_view.model() is not None:
+            mod_list_view.model().modelReset.connect(self.mod_indicators.refresh)
+        self.mod_indicators.refresh()
         self._patcher_row_size = QSize()
 
         layout = QVBoxLayout(self)
@@ -324,6 +331,22 @@ class Kotor2PatcherTab(QWidget):
         return mod_name
 
 
+    def _mod_list_delegate(self, widget):
+        delegate = widget.itemDelegate()
+        if not isinstance(delegate, _ModListContainsFileDelegate):
+            delegate = _ModListContainsFileDelegate(delegate, widget)
+            widget.setItemDelegate(delegate)
+        self._mod_list_highlight_delegate = delegate
+        return delegate
+
+    def _update_mod_indicators(self, indicators):
+        widget = self.window().findChild(QWidget, "modList")
+        if widget is not None:
+            self._mod_list_delegate(widget).indicators = {
+                self._mo2_mod_display_name(name): badges for name, badges in indicators.items()
+            }
+            widget.viewport().update()
+
     def highlight_mo2_mods(self, *mod_names):
         if not mod_names and self._mod_list_highlight_delegate is None:
             return
@@ -332,12 +355,7 @@ class Kotor2PatcherTab(QWidget):
             return
 
         try:
-            if not isinstance(mod_list_widget.itemDelegate(), _ModListContainsFileDelegate):
-                previous_delegate = mod_list_widget.itemDelegate()
-                self._mod_list_highlight_delegate = _ModListContainsFileDelegate(previous_delegate, mod_list_widget)
-                mod_list_widget.setItemDelegate(self._mod_list_highlight_delegate)
-            else:
-                self._mod_list_highlight_delegate = mod_list_widget.itemDelegate()
+            self._mod_list_delegate(mod_list_widget)
 
             scroll_bar = mod_list_widget.verticalScrollBar()
             if self._mod_list_scrollbar_marker is None or self._mod_list_scrollbar_marker.parent() is not scroll_bar:
@@ -1495,6 +1513,7 @@ class Kotor2PatcherTab(QWidget):
             if build_temp is not None:
                 build_temp.cleanup()
             refresh_mo2(self._organizer, self)
+            self.mod_indicators.refresh()
             self.schedule_refresh()
 
 
