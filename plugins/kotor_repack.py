@@ -82,7 +82,7 @@ def choice_details(folder, option, inis, loose):
 
 def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     dialog = QDialog(parent)
-    dialog.setWindowTitle("Repack for MO2")
+    dialog.setWindowTitle("KOTOR Mod Archive Repack and Install")
     layout = QVBoxLayout(dialog)
     loose_only = not inis
     message = QLabel("Check the folders to install. Drag them into order. If two folders supply the same file, "
