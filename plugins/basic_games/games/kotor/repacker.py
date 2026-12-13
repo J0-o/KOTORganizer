@@ -239,3 +239,39 @@ def split_recipe(files: dict[str, Path], option: Option, package: Path, metadata
                 if unknown_lists or compiler_input or talk_table or Path(key).name in references:
                     archive.write(path, relative_name(name))
     return list(loose.values())
+
+
+# The Patcher tab and its details dialog expect a directory. Materialize each
+# installed package once per revision for this MO2 process.
+_cache = None
+_expanded = {}
+
+
+def expand_package(package: Path) -> Path:
+    global _cache
+    stamp = package.stat()
+    revision = (stamp.st_mtime_ns, stamp.st_size)
+    previous = _expanded.get(package)
+    if previous and previous[0] == revision:
+        return previous[1]
+    if _cache is None:
+        _cache = tempfile.TemporaryDirectory(prefix="kotorganizer-patchdata-")
+    root = Path(tempfile.mkdtemp(dir=_cache.name))
+    try:
+        with ZipFile(package) as archive:
+            for member in archive.infolist():
+                if member.is_dir() or member.filename == MANIFEST:
+                    continue
+                dest = root / relative_name(member.filename)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(member) as source, dest.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+        if not (root / "changes.ini").is_file():
+            raise ValueError(f"Missing changes.ini in {package.name}")
+    except Exception:
+        shutil.rmtree(root)
+        raise
+    _expanded[package] = (revision, root)
+    if previous:
+        shutil.rmtree(previous[1], ignore_errors=True)
+    return root
