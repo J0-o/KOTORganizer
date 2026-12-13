@@ -1,4 +1,6 @@
 ﻿"""Modeless progress and offline screenshot slideshow for Sync."""
+import random
+
 from PyQt6.QtCore import QRect, Qt, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
@@ -68,7 +70,8 @@ class SyncProgressDialog(QDialog):
         self.raise_()
 
     def set_slides(self, slides):
-        self.slides = slides
+        self.slides = list(slides)
+        random.shuffle(self.slides)
         self.index = 0
         if slides:
             self.advance()
