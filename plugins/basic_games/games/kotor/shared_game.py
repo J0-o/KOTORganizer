@@ -301,21 +301,15 @@ class KotorGameMixin:
             tab_widget.insertTab(insert_index, self._texture_tab, "Textures")
             textures_index = insert_index
 
-        patcher_index = None
-        for i in range(tab_widget.count()):
-            if tab_widget.tabText(i).lower() == "patcher":
-                patcher_index = i
-                break
-        if patcher_index is None:
+        if self._patcher_tab is None:
             self._patcher_tab = Kotor2PatcherTab(main_window, self._organizer, self)
-            tab_widget.insertTab(textures_index + 1, self._patcher_tab, "Patcher")
-            patcher_index = textures_index + 1
+            self._patcher_tab.hide()
 
         package_index = next((i for i in range(tab_widget.count())
                               if tab_widget.tabText(i) == "Patch Data"), None)
         if package_index is None:
-            self._patchdata_tab = PatchDataTab(main_window, self._organizer, tab_widget.widget(patcher_index))
-            package_index = tab_widget.insertTab(patcher_index + 1, self._patchdata_tab, "Patch Data")
+            self._patchdata_tab = PatchDataTab(main_window, self._organizer, self._patcher_tab)
+            package_index = tab_widget.insertTab(textures_index + 1, self._patchdata_tab, "Patch Data")
 
         sync_index = None
         for i in range(tab_widget.count()):

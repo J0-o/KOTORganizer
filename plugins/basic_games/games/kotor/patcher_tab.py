@@ -278,6 +278,7 @@ class Kotor2PatcherTab(QWidget):
 
         organizer.onProfileChanged(lambda a, b: self.schedule_refresh())
         organizer.modList().onModInstalled(lambda mod: self.schedule_refresh())
+        organizer.modList().onModMoved(lambda *_: self.schedule_refresh())
         organizer.modList().onModRemoved(lambda mod: self.schedule_refresh())
         organizer.modList().onModStateChanged(self._source_states_changed)
 
@@ -1501,6 +1502,7 @@ class Kotor2PatcherTab(QWidget):
             if build_temp is not None:
                 build_temp.cleanup()
             refresh_mo2(self._organizer, self)
+            self.schedule_refresh()
 
 
     @staticmethod
@@ -1692,7 +1694,7 @@ class Kotor2PatcherTab(QWidget):
 
     def schedule_refresh(self, immediate: bool = False):
         self._refresh_pending = True
-        if not self.isVisible() and not immediate:
+        if self._building:
             return
         self._refresh_timer.start(0 if immediate else self._refresh_timer.interval())
 
@@ -1713,7 +1715,7 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _refresh_now(self):
-        if not self.isVisible() and self._tree.topLevelItemCount():
+        if self._building:
             return
         self._refresh_pending = False
         self._last_profile_order = tuple(self._profile_mod_order())

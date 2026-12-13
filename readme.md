@@ -42,16 +42,7 @@ An Auto Fix button is included to resolve supported texture conflicts based on t
 
 Open **Patch Data** to inspect the files and fields each enabled mod patches. Use the MO2 mod list to enable or disable a source mod. Run the patcher to create a profile-specific `[PATCHED] Mod Name (Profile)` output below each source. Move these outputs in MO2's left panel to control their priority against loose mods, then rebuild. The Patch Data tab lists packages in source mod priority order. Packages in the same mod appear in filename order.
 
-The Patcher tab runs all .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
-
-Double-clicking a patcher mod shows more detail, including:
-
-- the `changes.ini`
-- parsed human-readable install actions
-- detected conflicting patch actions
-- the latest install log
-
-A test tab is also available for simulating or testing a single mod install before running the full patcher process.
+Choose **Open Patcher** in **Patch Data**, then **Start** to run all .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
 
 The prefix `[PATCHED]` is reserved across the MO2 instance. At the start of a patch run, the runner removes every prefixed mod folder outside the current build, including outputs from other profiles. It clears and rebuilds current outputs in their existing priority slots. Each patch prepares its targets in a shared working folder from the loose files and successful patch outputs below its priority. Only created or changed files enter its generated mod. A later loose replacement can win through normal MO2 priority. Rebuild after changing the order or inputs. A failed or stopped patch leaves later outputs disabled.
 
@@ -71,7 +62,7 @@ Once all files are validated through Refresh, the Sync button becomes available.
 
 KOTOR mods are often packed inconsistently. The plugin includes a KOTOR-specific mod data checker that recognizes common archive layouts and can fix many of them automatically.
 
-When an archive contains `tslpatchdata`, choose **Repack for MO2** to select one archive part for the current installation. MO2 uses its usual mod name and install handling. Install the archive again to choose another part. Repacking checks add-only loose files against the same destination in other MO2 mods. Check a conflicting file to include it. The list names all providers and labels disabled mods. Replacement files and new destinations are included automatically. MO2 priority decides which installed copy wins. Options with module or structured edits also contain a `.patchdata` ZIP that the Patcher tab reads when the mod is active.
+When an archive contains `tslpatchdata`, choose **Repack for MO2** to select one archive part for the current installation. MO2 uses its usual mod name and install handling. Install the archive again to choose another part. Repacking checks add-only loose files against the same destination in other MO2 mods. Check a conflicting file to include it. The list names all providers and labels disabled mods. Replacement files and new destinations are included automatically. MO2 priority decides which installed copy wins. Options with module or structured edits also contain a `.patchdata` ZIP that the patcher reads when the mod is active.
 
 This is especially useful for loose-file mods and patcher-style archives that would otherwise require manual cleanup before MO2 can install them correctly.
 
