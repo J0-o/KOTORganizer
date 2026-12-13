@@ -1,20 +1,23 @@
 """MO2 archive installer for KotOR TSLPatcher repacks."""
 import logging
+import re
 import shutil
 import sys
 import tempfile
 from pathlib import Path, PureWindowsPath
 
 import mobase
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabel,
                              QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QTreeWidget,
-                             QSplitter, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QHBoxLayout, QPushButton, QSplitter, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 _shared = Path(__file__).resolve().parent / "basic_games" / "games" / "kotor"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 from moddatachecker import KotorModDataCheckerBase
+from patcher_entries import is_output_marker
 from patch_targets import recipe_targets
 from rtf_reader import rtf_to_text
 from repacker import add_only_conflicts, authored_text, package_names, read_ini, recipe_metadata, recipe_options, relative_name, split_recipe
@@ -30,16 +33,22 @@ def archive_files(tree, prefix=""):
 
 
 def archive_readmes(tree):
+    def rank(path):
+        name = path.name.casefold()
+        return (name == "info.rtf", name != "readme.rtf",
+                path.suffix.casefold() not in {".rtf", ".txt", ".md"}, name)
+
     by_folder = {}
     for name, entry in archive_files(tree):
         path = PureWindowsPath(name)
-        if "__macosx" in name.casefold().split("/"):
+        if "__macosx" in name.casefold().split("/") or path.name.startswith("._"):
             continue
-        filename = "".join(path.name.casefold().split())
-        if filename not in {"readme.rtf", "readment.rtf", "readmertf"}:
+        filename = re.sub(r"[\s_-]+", "", path.name.casefold())
+        info = filename == "info.rtf" and "tslpatchdata" in name.casefold().split("/")[:-1]
+        if not info and "readme" not in filename:
             continue
         previous = by_folder.get(path.parent)
-        if previous is None or path.name.casefold() == "readme.rtf":
+        if previous is None or rank(path) < rank(previous[0]):
             by_folder[path.parent] = (path, entry)
     return by_folder
 
@@ -71,11 +80,14 @@ def choice_details(folder, option, inis, loose):
     return "\n".join(lines).strip()
 
 
-def option_dialog(parent, choices, inis, loose, readme_for):
+def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     dialog = QDialog(parent)
     dialog.setWindowTitle("Repack for MO2")
     layout = QVBoxLayout(dialog)
-    message = QLabel("This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
+    loose_only = not inis
+    message = QLabel("Check the folders to install. Drag them into order. If two folders supply the same file, "
+                     "the lower folder wins." if loose_only else
+                     "This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
                      "so mod priority controls conflicts. Edits that need the patcher are saved in a "
                      ".patchdata package for the Patch Data tab.\n\n"
                      "Select one part to install. Install the archive again to choose another part.")
@@ -85,8 +97,16 @@ def option_dialog(parent, choices, inis, loose, readme_for):
     layout.addWidget(panes, 1)
     readme = QPlainTextEdit()
     readme.setReadOnly(True)
-    readme.setPlaceholderText("No RTF readme found for this selection.")
-    panes.addWidget(readme)
+    readme.setPlaceholderText("No readme found for this selection.")
+    left = QWidget()
+    left_layout = QVBoxLayout(left)
+    left_layout.setContentsMargins(0, 0, 0, 0)
+    left_layout.addWidget(readme)
+    open_readme = QPushButton("Open readme")
+    open_readme.hide()
+    open_readme.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(open_readme.property("path"))))
+    left_layout.addWidget(open_readme)
+    panes.addWidget(left)
     right = QWidget()
     right_layout = QVBoxLayout(right)
     right_layout.setContentsMargins(0, 0, 0, 0)
@@ -94,14 +114,39 @@ def option_dialog(parent, choices, inis, loose, readme_for):
     listing = QListWidget()
     listing.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     right_layout.addWidget(listing)
+    if loose_only:
+        listing.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        listing.setDefaultDropAction(Qt.DropAction.MoveAction)
+        controls = QHBoxLayout()
+        for label, state in [("Select All", Qt.CheckState.Checked), ("Clear All", Qt.CheckState.Unchecked)]:
+            button = QPushButton(label)
+            def set_checks(_checked, state=state):
+                for row in range(listing.count()):
+                    listing.item(row).setCheckState(state)
+            button.clicked.connect(set_checks)
+            controls.addWidget(button)
+        right_layout.addLayout(controls)
+        preview = QListWidget()
+        right_layout.addWidget(preview, 2)
+        def open_file(item):
+            try:
+                entry = loose[listing.currentItem().text()][item.text()]
+                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(extract_file(entry)))):
+                    raise OSError("No application could open the selected file.")
+            except (RuntimeError, OSError) as error:
+                QMessageBox.warning(dialog, "Open file", str(error))
+        preview.itemDoubleClicked.connect(open_file)
     details = QPlainTextEdit()
     details.setReadOnly(True)
     details.setPlaceholderText("Select a part to preview its contents.")
     right_layout.addWidget(details, 2)
+    details.setVisible(not loose_only)
     panes.setSizes([520, 480])
     dialog.resize(1040, 620)
     for label, _, option in choices:
         item = QListWidgetItem(label, listing)
+        if loose_only:
+            item.setCheckState(Qt.CheckState.Checked)
         if option:
             item.setToolTip(option.description)
             if not option.available:
@@ -110,14 +155,32 @@ def option_dialog(parent, choices, inis, loose, readme_for):
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
 
+    def checked_folders():
+        return [listing.item(i).text() for i in range(listing.count())
+                if listing.item(i).checkState() == Qt.CheckState.Checked]
+
     def update_selection():
         selected = listing.selectedItems()
-        ok.setEnabled(bool(selected))
-        folder, option = choices[listing.row(selected[0])][1:] if selected else ("", None)
+        ok.setEnabled(bool(checked_folders() if loose_only else selected))
+        folder, option = ("", None)
+        if selected:
+            folder, option = (selected[0].text(), None) if loose_only else choices[listing.row(selected[0])][1:]
+        open_readme.hide()
         try:
-            readme.setPlainText(readme_for(relative_name(folder, option.folder) if option else folder))
-        except (ValueError, OSError) as error:
+            document = readme_for(relative_name(folder, option.folder) if option else folder)
+            if isinstance(document, tuple):
+                filename, path = document
+                readme.setPlainText(filename)
+                open_readme.setProperty("path", str(path))
+                open_readme.show()
+            else:
+                readme.setPlainText(document)
+        except (RuntimeError, ValueError, OSError) as error:
             readme.setPlainText(f"Readme unavailable: {error}")
+        if loose_only:
+            preview.clear()
+            preview.addItems(sorted(loose.get(folder, {}), key=str.casefold))
+            return
         if not selected:
             details.clear()
             return
@@ -127,14 +190,19 @@ def option_dialog(parent, choices, inis, loose, readme_for):
             details.setPlainText(f"Preview unavailable: {error}")
 
     listing.itemSelectionChanged.connect(update_selection)
-    if len(choices) == 1 and listing.item(0).flags() & Qt.ItemFlag.ItemIsEnabled:
+    if loose_only:
+        listing.itemChanged.connect(lambda _: ok.setEnabled(bool(checked_folders())))
+    if (loose_only or len(choices) == 1) and choices and listing.item(0).flags() & Qt.ItemFlag.ItemIsEnabled:
         listing.setCurrentRow(0)
     update_selection()
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     layout.addWidget(buttons)
-    if dialog.exec() and listing.selectedItems():
-        return choices[listing.row(listing.selectedItems()[0])]
+    if dialog.exec():
+        if loose_only:
+            return checked_folders()
+        if listing.selectedItems():
+            return choices[listing.row(listing.selectedItems()[0])]
     return None
 
 
@@ -162,12 +230,14 @@ def choose_add_only_files(parent, conflicts):
     return {row.text(0) for row in rows if row.checkState(0) == Qt.CheckState.Checked}
 
 
-def source_groups(tree, checker):
+def source_groups(tree, checker, loose_only=False):
     patches = {}
     loose = {}
     for name, entry in archive_files(tree):
         parts = name.split("/")
         folders = [s.casefold() for s in parts[:-1]]
+        if "__macosx" in folders or parts[-1].startswith("._"):
+            continue
         if "tslpatchdata" in folders:
             end = folders.index("tslpatchdata") + 1
             patches.setdefault("/".join(parts[:end]), {})["/".join(parts[end:])] = entry
@@ -184,6 +254,10 @@ def source_groups(tree, checker):
             else:
                 group = "/".join(parts[:game]) or parts[game]
                 dest = "/".join(parts[game:])
+            if loose_only:
+                group = "/".join(parts[:-1])
+                if parts[-1].casefold() == "dialog.tlk":
+                    dest = "dialog.tlk"
             loose.setdefault(group or "(root)", {})[dest] = entry
     return patches, loose
 
@@ -200,7 +274,7 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
         return "KOTORganizer"
 
     def description(self):
-        return "Repack a selected TSLPatcher archive option for MO2."
+        return "Repack KotOR loose files and TSLPatcher archives for MO2."
 
     def version(self):
         return mobase.VersionInfo(1, 0, 0)
@@ -219,8 +293,13 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
         if not game or game.gameShortName().lower() not in {"kotor", "kotor2"}:
             return False
         checker = KotorModDataCheckerBase()
-        return bool(checker._find_dirs_named(tree, "tslpatchdata") or (
-            checker.dataLooksValid(tree) == mobase.ModDataChecker.FIXABLE and len(checker.loose_sources(tree)) > 1))
+        if checker._find_dirs_named(tree, "tslpatchdata"):
+            return True
+        if any(entry.name().lower().endswith(".patchdata") or is_output_marker(entry.name())
+               or entry.name().lower() == "fomod" for entry in tree):
+            return False
+        return (checker.dataLooksValid(tree) != mobase.ModDataChecker.INVALID
+                and bool(checker.loose_sources(tree)))
 
     def extract(self, entries):
         if not entries:
@@ -232,11 +311,8 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
 
     def install(self, name, tree, version, nexus_id):
         checker = KotorModDataCheckerBase()
-        if not checker._find_dirs_named(tree, "tslpatchdata"):
-            output = checker.fix_sources(tree, self._manager().extractFile)
-            return output if output is not None else mobase.InstallResult.CANCELED
         try:
-            patches, loose = source_groups(tree, KotorModDataCheckerBase())
+            patches, loose = source_groups(tree, checker, not checker._find_dirs_named(tree, "tslpatchdata"))
             choices = []
             recipes = {}
             option_inis = {}
@@ -249,31 +325,50 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                     choices.append((folder + " / " + option.label, folder, option))
             choices.extend((label, label, None) for label in loose)
             entries = archive_readmes(tree)
+            named_readmes = [item for item in entries.values() if item[0].name.casefold() != "info.rtf"]
             readmes = {}
 
             def readme_for(folder):
                 directory = PureWindowsPath(folder)
-                match = next((entries[p] for p in (directory, *directory.parents) if p in entries), None)
+                nearby = [entries[p] for p in (directory, *directory.parents) if p in entries]
+                match = next((item for item in nearby if item[0].name.casefold() != "info.rtf"),
+                             nearby[0] if nearby else None)
+                if match is None and len(named_readmes) == 1:
+                    match = named_readmes[0]
                 if match is None and len(entries) == 1:
                     match = next(iter(entries.values()))
                 if match is None:
                     return ""
                 key, entry = match
                 if key not in readmes:
-                    data = self.extract({key: entry})[key].read_bytes()
+                    extracted = self.extract({key: entry})[key]
+                    if key.suffix.casefold() in {".pdf", ".doc", ".docx", ".odt"}:
+                        readmes[key] = (key.name, extracted)
+                        return readmes[key]
+                    data = extracted.read_bytes()
                     try:
-                        text = data.decode("utf-8-sig")
+                        text = data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
                     except UnicodeDecodeError:
                         text = data.decode("cp1252", errors="replace")
                     readmes[key] = rtf_to_text(text) if text.lstrip().startswith("{\\rtf") else text
                 return readmes[key]
 
-            selected = option_dialog(self._parentWidget(), choices, option_inis, loose, readme_for)
+            selected = option_dialog(self._parentWidget(), choices, option_inis, loose, readme_for,
+                                     self._manager().extractFile)
             if not selected:
                 return mobase.InstallResult.CANCELED
 
-            label, folder, option = selected
             output = tree.createOrphanTree()
+            if not patches:
+                winners = {}
+                for folder in selected:
+                    for destination, entry in loose[folder].items():
+                        winners[destination.casefold()] = (destination, entry)
+                for destination, entry in winners.values():
+                    output.copy(entry, relative_name(destination))
+                return output
+
+            label, folder, option = selected
             if option is None:
                 for destination, entry in loose[folder].items():
                     output.copy(entry, relative_name(destination))
