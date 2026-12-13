@@ -1,13 +1,13 @@
 import hashlib
 import json
+import logging
 import re
 import tempfile
-import configparser
-import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 from tslpatcher_parser import TslPatcherOperation, parse_tslpatcher_ini
+from repacker import RecipeMetadata, expand_package, read_package_metadata
 
 
 logger = logging.getLogger("mobase")
@@ -27,167 +27,27 @@ class PatchEntry:
     files: str
     required: str
     operations: tuple[TslPatcherOperation, ...]
+    package: Path
+    metadata: RecipeMetadata | None = None
 
 
+@dataclass
+class Package:
+    path: Path
+    enabled: bool
+    active_mod: bool
+    metadata: RecipeMetadata | None = None
 
-def read_ini_with_fallbacks(parser: configparser.ConfigParser, ini_path: Path) -> None:
-    last_error: Exception | None = None
-    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
-        try:
-            parser.read(ini_path, encoding=encoding)
-            return
-        except UnicodeError as exc:
-            last_error = exc
-    if last_error:
-        raise last_error
+    @property
+    def key(self) -> str:
+        identifier = self.metadata.recipe_id if self.metadata else self.path.name
+        return f"{self.path.parent.name}/{identifier}"
 
-
-
-def find_patch_dir(mod_path: Path) -> Path | None:
-    for name in ("tslpatchdata", "TSLPatcherData", "patchdata"):
-        candidate = mod_path / name
-        if candidate.exists() and candidate.is_dir():
-            return candidate
-    return None
-
-
-
-def collect_patch_entries(
-    mods_root: Path,
-    profile_order: list[str],
-    enabled_state: dict[tuple[str, str], bool],
-    active_state: dict[str, bool],
-) -> list[PatchEntry]:
-    if not mods_root.exists():
-        return []
-
-    order_index = {name: index for index, name in enumerate(profile_order)}
-    patch_mods = [
-        mod_path
-        for mod_path in mods_root.iterdir()
-        if mod_path.is_dir() and find_patch_dir(mod_path) is not None
-    ]
-    patch_mods.sort(key=lambda path: order_index.get(path.name, -1), reverse=True)
-
-    entries: list[PatchEntry] = []
-    for mod_path in patch_mods:
-        patch_dir = find_patch_dir(mod_path)
-        if patch_dir is None:
-            continue
-
-        namespaces_ini = patch_dir / "namespaces.ini"
-        if namespaces_ini.exists():
-            entries.extend(
-                _collect_namespaced_entries(mod_path, patch_dir, namespaces_ini, order_index, enabled_state, active_state)
-            )
-        else:
-            default_entry = _collect_default_entry(mod_path, patch_dir, order_index, enabled_state, active_state)
-            if default_entry is not None:
-                entries.append(default_entry)
-    return entries
-
-
-
-def _collect_namespaced_entries(
-    mod_path: Path,
-    patch_dir: Path,
-    namespaces_ini: Path,
-    order_index: dict[str, int],
-    enabled_state: dict[tuple[str, str], bool],
-    active_state: dict[str, bool],
-) -> list[PatchEntry]:
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str
-    try:
-        read_ini_with_fallbacks(parser, namespaces_ini)
-    except Exception as exc:
-        logger.warning(f"[KOTOR2] Failed to read namespaces.ini for {mod_path.name}: {exc}")
-        return []
-
-    if not parser.has_section("Namespaces"):
-        return []
-
-    entries: list[PatchEntry] = []
-    namespace_names = [
-        value.strip()
-        for key, value in parser.items("Namespaces")
-        if key.lower().startswith("namespace") and value.strip()
-    ]
-    for ns_name in namespace_names:
-        if not parser.has_section(ns_name):
-            continue
-
-        ini_name = parser.get(ns_name, "IniName", fallback="").strip()
-        data_path = parser.get(ns_name, "DataPath", fallback="").strip()
-        description = parser.get(ns_name, "Description", fallback="").strip()
-        final_path = patch_dir / data_path if data_path else patch_dir
-        ini_path = _find_ini_path(patch_dir, final_path, ini_name)
-        if ini_path is None:
-            continue
-
-        parsed = parse_tslpatcher_ini(ini_path)
-        entries.append(
-            PatchEntry(
-                enabled=enabled_state.get((mod_path.name, ns_name), active_state.get(mod_path.name, False)),
-                priority=order_index.get(mod_path.name, -1),
-                mod_name=mod_path.name,
-                patch_name=ns_name,
-                description=description or parsed.description,
-                ini_short_path=str(ini_path.relative_to(patch_dir).as_posix()),
-                destination="; ".join(parsed.destinations),
-                install_paths="; ".join(parsed.install_paths),
-                files="; ".join(parsed.files),
-                required="; ".join(parsed.required),
-                operations=parsed.operations,
-            )
-        )
-    return entries
-
-
-
-def _collect_default_entry(
-    mod_path: Path,
-    patch_dir: Path,
-    order_index: dict[str, int],
-    enabled_state: dict[tuple[str, str], bool],
-    active_state: dict[str, bool],
-) -> PatchEntry | None:
-    ini_path = patch_dir / "changes.ini"
-    if not ini_path.exists():
-        return None
-    parsed = parse_tslpatcher_ini(ini_path)
-    return PatchEntry(
-        enabled=enabled_state.get((mod_path.name, "Default"), active_state.get(mod_path.name, False)),
-        priority=order_index.get(mod_path.name, -1),
-        mod_name=mod_path.name,
-        patch_name="Default",
-        description=parsed.description,
-        ini_short_path="changes.ini",
-        destination="; ".join(parsed.destinations),
-        install_paths="; ".join(parsed.install_paths),
-        files="; ".join(parsed.files),
-        required="; ".join(parsed.required),
-        operations=parsed.operations,
-    )
-
-
-
-def _find_ini_path(patch_dir: Path, final_path: Path, ini_name: str) -> Path | None:
-    ini_candidates: list[Path] = []
-    if ini_name:
-        ini_candidates.extend(
-            [
-                final_path / ini_name,
-                patch_dir / ini_name,
-            ]
-        )
-    ini_candidates.extend(
-        [
-            final_path / "changes.ini",
-            patch_dir / "changes.ini",
-        ]
-    )
-    return next((candidate for candidate in ini_candidates if candidate.exists()), None)
+    @property
+    def option_name(self):
+        if not self.metadata:
+            return ""
+        return self.metadata.choice or self.metadata.short_choice
 
 
 LEGACY_OUTPUT_MARKER = ".kotorganizer-output.json"
@@ -220,3 +80,101 @@ def write_output_marker(output, metadata):
         (output / LEGACY_OUTPUT_MARKER).unlink(missing_ok=True)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def output_name(profile, source, patch, short_choice=None):
+    label = source if patch.casefold() in {"default", f"{source}.patchdata".casefold()} else f"{source} - {patch}"
+    if short_choice is not None:
+        label = f"{source} — {short_choice}" if short_choice else source
+    label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", label)
+    return f"[PATCHED] {label} ({profile.name})"
+
+
+def output_rank(order_index, profile, source, patch, info=None):
+    name = output_name(profile, source, patch, info.short_choice if info else None)
+    return order_index.get(name, order_index.get(source, -1))
+
+
+def discover_packages(mods_root, profile_order, active_state, enabled_state, profile_path=None):
+    settings = {}
+    if profile_path:
+        path = profile_path / "patchdata_order.json"
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+            settings = {row["package"]: row["enabled"] for row in rows
+                        if isinstance(row, dict) and isinstance(row.get("package"), str)
+                        and isinstance(row.get("enabled"), bool)}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Cannot read package order %s: %s", path, exc)
+    result = []
+    for name in profile_order:
+        if name.casefold().startswith("[patched]"):
+            continue
+        folder = mods_root / name
+        paths = sorted(path for path in folder.glob("*.patchdata") if path.is_file())
+        if not paths:
+            continue
+        active = active_state.get(name, False)
+        for path in paths:
+            default = enabled_state.get((name, path.name), True) if active else True
+            key = f"{name}/{path.name}"
+            package = Package(path, default, active, read_package_metadata(path))
+            package.enabled = settings.get(package.key, settings.get(key, default))
+            result.append(package)
+    return result
+
+
+def save_packages(profile, packages):
+    path = profile / "patchdata_order.json"
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=profile, delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump([{"package": p.key, "enabled": p.enabled} for p in packages], stream, indent=2)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+
+def collect_patch_entries(
+    mods_root: Path,
+    profile_order: list[str],
+    enabled_state: dict[tuple[str, str], bool],
+    active_state: dict[str, bool],
+    profile_path: Path | None = None,
+) -> list[PatchEntry]:
+    if not mods_root.exists():
+        return []
+
+    order_index = {name: index for index, name in enumerate(profile_order)}
+    packages = discover_packages(mods_root, profile_order, active_state, enabled_state, profile_path)
+    entries = []
+    for package in packages:
+        if not package.active_mod:
+            continue
+        path = package.path
+        source = path.parent.name
+        try:
+            parsed = parse_tslpatcher_ini(expand_package(path) / "changes.ini")
+        except Exception as exc:
+            logger.warning("Cannot read patch package %s: %s", path, exc)
+            continue
+        entries.append(PatchEntry(
+            enabled=package.enabled,
+            priority=output_rank(order_index, profile_path or Path("Default"), source, path.name, package.metadata),
+            mod_name=source,
+            patch_name=path.name,
+            description=parsed.description,
+            ini_short_path="changes.ini",
+            destination="; ".join(parsed.destinations),
+            install_paths="; ".join(parsed.install_paths),
+            files="; ".join(parsed.files),
+            required="; ".join(parsed.required),
+            operations=parsed.operations,
+            package=path,
+            metadata=package.metadata,
+        ))
+    return entries

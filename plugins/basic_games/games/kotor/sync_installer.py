@@ -88,7 +88,7 @@ def _write_patch_order(
             for mod in mods
             if str(mod.get("mod_name") or "").strip()
         })
-        entries = collect_patch_entries(mods_path, profile_order, _patch_order_enabled_state(patch_order), active_state)
+        entries = collect_patch_entries(mods_path, profile_order, _patch_order_enabled_state(patch_order), active_state, profile_path)
         _write_patch_order_entries(profile_path / "tslpatch_order.json", entries)
     except Exception as exc:
         warnings.append(f"failed to write tslpatch_order.json: {exc}")

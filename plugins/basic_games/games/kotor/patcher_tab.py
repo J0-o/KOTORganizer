@@ -1,4 +1,3 @@
-import configparser
 import json
 import logging
 import os
@@ -7,8 +6,10 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import mobase
@@ -28,7 +29,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 from patcher_entries import PatchEntry as _PatcherEntry
-from patcher_entries import collect_patch_entries, find_patch_dir, read_ini_with_fallbacks
+from patcher_entries import collect_patch_entries
+from patcher_entries import existing_output_marker, is_output_marker, output_name, write_output_marker
+from patch_workspace import PatchWorkspace
+from patch_targets import patch_changes
+from repacker import expand_package
 from ui_theme import (
     configure_refresh_button,
     configure_tree_widget,
@@ -196,6 +201,7 @@ class Kotor2PatcherTab(QWidget):
         self._pending_checkbox_sync = False
         self._pending_click_entry_key: str | None = None
         self._stop_patcher_requested = False
+        self._building = False
         self._current_patcher_process: subprocess.Popen[str] | None = None
         self._runner_dialog: _PatcherRunnerDialog | None = None
         self._runner_log_text = ""
@@ -283,7 +289,7 @@ class Kotor2PatcherTab(QWidget):
         organizer.onProfileChanged(lambda a, b: self.schedule_refresh())
         organizer.modList().onModInstalled(lambda mod: self.schedule_refresh())
         organizer.modList().onModRemoved(lambda mod: self.schedule_refresh())
-        organizer.modList().onModStateChanged(lambda mods: self.schedule_refresh())
+        organizer.modList().onModStateChanged(self._source_states_changed)
 
         self.schedule_refresh(immediate=True)
 
@@ -316,16 +322,6 @@ class Kotor2PatcherTab(QWidget):
     @staticmethod
     def _is_patcher_output_mod(mod_name: str) -> bool:
         return mod_name == PATCHER_MOD_BASE_NAME or mod_name.startswith(f"{PATCHER_MOD_BASE_NAME} ")
-
-
-    def _activate_patcher_output_mod(self, patcher_mod_name: str):
-        try:
-            mod_list = self._organizer.modList()
-            if mod_list.getMod(patcher_mod_name) is None:
-                refresh_mo2(self._organizer, self)
-            mod_list.setActive(patcher_mod_name, True)
-        except Exception as exc:
-            logger.debug(f"Unable to activate generated patcher output mod {patcher_mod_name}: {exc}")
 
 
     def _mo2_mod_display_name(self, mod_name: str) -> str:
@@ -562,37 +558,15 @@ class Kotor2PatcherTab(QWidget):
         self.schedule_refresh()
 
 
-    def _find_patch_dir(self, mod_path: Path) -> Path | None:
-        return find_patch_dir(mod_path)
-
-
-    def _disable_active_tslpatcher_mods(self) -> list[str]:
-        disabled: list[str] = []
-        mod_list = self._organizer.modList()
-        mods_root = Path(self._organizer.modsPath())
-        for mod_name in self._profile_mod_order():
-            if self._is_patcher_output_mod(mod_name):
-                continue
-            if not (mod_list.state(mod_name) & mobase.ModState.ACTIVE):
-                continue
-            mod_path = mods_root / mod_name
-            if not mod_path.exists() or not mod_path.is_dir():
-                continue
-            if self._find_patch_dir(mod_path) is None:
-                continue
-            mod_list.setActive(mod_name, False)
-            disabled.append(mod_name)
-        return disabled
-
-
-    def _load_enabled_state(self) -> dict[tuple[str, str], bool]:
+    def _load_enabled_state(self, profile_path=None) -> dict[tuple[str, str], bool]:
         enabled: dict[tuple[str, str], bool] = {}
         mod_list = self._organizer.modList()
         for mod_name in self._profile_mod_order():
             enabled[(mod_name, "Default")] = bool(mod_list.state(mod_name) & mobase.ModState.ACTIVE)
-        if self._json_path.exists():
+        path = (profile_path / "tslpatch_order.json") if profile_path else self._json_path
+        if path.exists():
             try:
-                data = json.loads(self._json_path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8"))
                 for row in data.get("patches", []):
                     key = (str(row.get("mod_name", "")), str(row.get("patch_name", "")))
                     enabled[key] = bool(row.get("enabled", False))
@@ -603,6 +577,8 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _collect_patch_entries(self) -> list[_PatcherEntry]:
+        profile = Path(self._organizer.profilePath())
+        self._json_path = profile / "tslpatch_order.json"
         mods_root = Path(self._organizer.modsPath())
         order = self._profile_mod_order()
         enabled_state = self._load_enabled_state()
@@ -611,7 +587,7 @@ class Kotor2PatcherTab(QWidget):
             mod_name: bool(mod_list.state(mod_name) & mobase.ModState.ACTIVE)
             for mod_name in order
         }
-        entries = collect_patch_entries(mods_root, order, enabled_state, active_state)
+        entries = collect_patch_entries(mods_root, order, enabled_state, active_state, profile)
         self._ensure_patcher_category(entries)
         return entries
 
@@ -640,12 +616,6 @@ class Kotor2PatcherTab(QWidget):
         return value.strip().strip("\\/").replace("/", "\\").lower()
 
 
-    @staticmethod
-    def _is_texture_target(target: str) -> bool:
-        suffix = Path(target).suffix.lower()
-        return suffix in {".tpc", ".tga", ".txi", ".mdl", ".mdx", ".wav"}
-
-
     def _entry_vfs_targets(self, entry: _PatcherEntry) -> set[str]:
         targets: set[str] = set()
         required_targets = {
@@ -653,48 +623,22 @@ class Kotor2PatcherTab(QWidget):
             for required in self._split_semicolon_list(entry.required)
         }
 
-        for destination in self._split_semicolon_list(entry.destination):
-            normalized = self._normalize_relpath(destination)
-            if normalized and (normalized in required_targets or not self._is_texture_target(normalized)):
-                targets.add(normalized)
-
-        for operation in entry.operations:
-            if operation.resource_type == "tlk":
-                targets.add("dialog.tlk")
+        ini = expand_package(entry.package) / "changes.ini"
+        try:
+            text = ini.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            text = ini.read_text(encoding="cp1252", errors="replace")
+        for parts, _, _ in patch_changes(text):
+            if not parts or parts[0].startswith("["):
                 continue
+            for i, part in enumerate(parts):
+                if Path(part).suffix.lower() in {".mod", ".rim", ".erf"}:
+                    parts = parts[:i + 1]
+                    break
+            targets.add(self._normalize_relpath(str(Path(*parts))))
+        return targets | required_targets
 
-            target = self._normalize_relpath(operation.target)
-            location = self._normalize_relpath(operation.location)
-
-            if operation.resource_type == "file" and "::" in target:
-                container, inner_target = target.split("::", 1)
-                if Path(container).suffix:
-                    if container in required_targets or not self._is_texture_target(container):
-                        targets.add(container)
-                elif container:
-                    combined = self._normalize_relpath(f"{container}\\{inner_target}")
-                    if combined in required_targets or not self._is_texture_target(combined):
-                        targets.add(combined)
-                else:
-                    if inner_target in required_targets or not self._is_texture_target(inner_target):
-                        targets.add(inner_target)
-                continue
-
-            if location and Path(location).suffix:
-                combined = location
-            elif location in {"", "global"}:
-                combined = target
-            else:
-                combined = self._normalize_relpath(f"{location}\\{target}")
-            if combined in required_targets or not self._is_texture_target(combined):
-                targets.add(combined)
-
-        targets.update(target for target in required_targets if target)
-
-        return {target for target in targets if target and "::" not in target}
-
-
-    def _resolve_vfs_file(self, target: str) -> tuple[Path | None, str, str]:
+    def _resolve_vfs_file(self, target: str, active_mods=None) -> tuple[Path | None, str, str]:
         normalized = self._normalize_relpath(target)
         if not normalized:
             return None, "", "target='' -> not found"
@@ -704,16 +648,13 @@ class Kotor2PatcherTab(QWidget):
             return None, normalized, f"target='{normalized}' -> not found"
 
         trace = [f"target='{normalized}'"]
-        mods_root = Path(self._organizer.modsPath())
-        active_mods: list[Path] = []
-        for mod_name in reversed(self._profile_mod_order()):
-            if self._is_patcher_output_mod(mod_name):
-                continue
-            if not (self._organizer.modList().state(mod_name) & mobase.ModState.ACTIVE):
-                continue
-            mod_path = mods_root / mod_name
-            if mod_path.exists() and mod_path.is_dir():
-                active_mods.append(mod_path)
+        if Path(normalized).anchor or ".." in parts:
+            raise ValueError(f"Invalid patch target: {target}")
+        if active_mods is None:
+            mods = self._organizer.modList()
+            root = Path(self._organizer.modsPath())
+            active_mods = [root / name for name in reversed(self._profile_mod_order())
+                           if not self._is_patcher_output_mod(name) and mods.state(name) & mobase.ModState.ACTIVE]
 
         for mod_path in active_mods:
             if len(parts) == 1:
@@ -761,7 +702,7 @@ class Kotor2PatcherTab(QWidget):
     def _clear_patcher_mod_dir(self, patcher_dir: Path):
         patcher_dir.mkdir(parents=True, exist_ok=True)
         for child in patcher_dir.iterdir():
-            if child.name.lower() == "meta.ini":
+            if child.name.lower() == "meta.ini" or is_output_marker(child.name.lower()):
                 continue
             if child.is_dir():
                 self._remove_tree(child)
@@ -802,8 +743,11 @@ class Kotor2PatcherTab(QWidget):
         target_name: str,
         log_prefix: str = "",
         update_runner_log: bool = True,
+        active_mods=None,
+        workspace=None,
     ) -> str:
-        self._clear_patcher_mod_dir(target_dir)
+        if workspace is None:
+            self._clear_patcher_mod_dir(target_dir)
         self._ensure_dummy_game_exes(target_dir)
 
         targets_by_entry = [
@@ -812,6 +756,7 @@ class Kotor2PatcherTab(QWidget):
         ]
         total_targets = sum(len(targets) for _, targets in targets_by_entry)
         copied = 0
+        reused = 0
         processed = 0
         seen_destinations: set[str] = set()
         resolution_log: list[str] = []
@@ -841,12 +786,22 @@ class Kotor2PatcherTab(QWidget):
                 normalized_target = self._normalize_relpath(target)
                 cached_result = resolution_cache.get(normalized_target)
                 if cached_result is None:
-                    cached_result = self._resolve_vfs_file(normalized_target)
+                    cached_result = self._resolve_vfs_file(normalized_target, active_mods)
                     resolution_cache[normalized_target] = cached_result
                 source, relative, resolution = cached_result
                 processed += 1
                 if not source or not source.exists():
                     resolution_log.append(f"[MISS] {resolution}")
+                    module = Path(normalized_target)
+                    if module.parent == Path("modules") and module.suffix == ".mod":
+                        # HoloPatcher can construct a missing MOD from its original game resources.
+                        companions = [module.with_suffix(".rim"), module.with_name(module.stem + "_s.rim")]
+                        if self._game.gameShortName().lower() == "kotor2":
+                            companions.append(module.with_name(module.stem + "_dlg.erf"))
+                        for companion in companions:
+                            if str(companion) not in targets:
+                                targets.append(str(companion))
+                                total_targets += 1
                     continue
 
                 destination = target_dir / relative
@@ -855,10 +810,16 @@ class Kotor2PatcherTab(QWidget):
                     continue
 
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination)
+                if workspace is None:
+                    shutil.copy2(source, destination)
+                    did_copy = True
+                else:
+                    did_copy = workspace.seed(relative, source)
                 seen_destinations.add(destination_key)
-                copied += 1
-                resolution_log.append(f"[COPY] {resolution}\ncopy target='{relative}'")
+                copied += int(did_copy)
+                reused += int(not did_copy)
+                action = "COPY" if did_copy else "REUSE"
+                resolution_log.append(f"[{action}] {resolution}\ncopy target='{relative}'")
 
         return "\n".join(
             [
@@ -867,6 +828,7 @@ class Kotor2PatcherTab(QWidget):
                 f"Targets processed: {processed}",
                 f"Files copied: {copied}",
                 "",
+                f"Files reused: {reused}",
                 "Resolution log:",
                 *resolution_log,
             ]
@@ -990,36 +952,144 @@ class Kotor2PatcherTab(QWidget):
                 pass
 
 
-    def _prepare_patcher_mod(self, manage_busy: bool = True):
-        enabled_entries = [entry for entry in self._entries if entry.enabled]
-        if not enabled_entries:
-            self._set_status_text("No enabled patches to prepare.")
-            return
-
-        patcher_mod_name = self._patcher_mod_name()
-        patcher_dir = self._patcher_mod_dir()
-        self._stop_patcher_requested = False
-        if manage_busy:
-            self._set_runner_busy(True, "Preparing")
-        try:
-            self._set_status_text(f"Preparing {patcher_mod_name}...\nClearing target folder...")
-            disabled_mods = self._disable_active_tslpatcher_mods()
-            if disabled_mods:
-                self._refresh_now()
-                self._append_status_text(
-                    "Disabled active TSLPatcher mods in MO2 before prepare:\n" + "\n".join(disabled_mods)
-                )
-            log_prefix = self._runner_log_text
-            prepare_log = self._prepare_target_dir_for_entries(patcher_dir, enabled_entries, patcher_mod_name, log_prefix)
-            self._activate_patcher_output_mod(patcher_mod_name)
-            self._set_status_with_prefix(log_prefix, prepare_log)
-        finally:
-            if manage_busy:
-                self._set_runner_busy(False)
+    def _owned_outputs(self):
+        root = Path(self._organizer.modsPath()).resolve()
+        profile = Path(self._organizer.profilePath())
+        for folder in root.glob("[[]PATCHED] *"):
+            if folder.resolve().parent != root or folder.resolve() != folder:
+                continue
+            marker = existing_output_marker(folder)
+            if marker.is_file():
+                try:
+                    owner = json.loads(marker.read_text(encoding="utf-8"))
+                except (ValueError, OSError) as exc:
+                    logger.warning("Skipping unreadable output marker %s: %s", marker, exc)
+                    continue
+                if (isinstance(owner, dict) and owner.get("profile") == profile.name and isinstance(owner.get("source"), str)
+                        and isinstance(owner.get("patch"), str)
+                        and folder.name.casefold() == output_name(profile, owner["source"], owner["patch"], owner.get("short_choice")).casefold()):
+                    yield folder, owner
 
 
     def clear_generated_patcher_mod(self):
-        self._clear_patcher_mod_dir(self._patcher_mod_dir())
+        mods = self._organizer.modList()
+        for folder, _ in self._owned_outputs():
+            if mods.state(folder.name) & mobase.ModState.ACTIVE:
+                mods.setActive(folder.name, False)
+            self._clear_patcher_mod_dir(folder)
+        for name in (self._patcher_mod_name(), PATCHER_MOD_BASE_NAME):
+            if name in self._profile_mod_order() and mods.state(name) & mobase.ModState.ACTIVE:
+                mods.setActive(name, False)
+
+
+    def _owns_package_output(self, package):
+        return any(owner.get("package") and owner.get("source") == package.path.parent.name
+                   and (owner.get("patch") == package.path.name or
+                        (package.metadata and owner.get("recipe_id") == package.metadata.recipe_id))
+                   for _, owner in self._owned_outputs())
+
+
+    def _source_states_changed(self, changes):
+        self.schedule_refresh()
+        disabled = {name for name, state in changes.items()
+                    if not state & mobase.ModState.ACTIVE and not name.startswith("[PATCHED] ")}
+        if not disabled:
+            return
+        mods = self._organizer.modList()
+        for folder, owner in self._owned_outputs():
+            if owner.get("package") and owner["source"] in disabled and mods.state(folder.name) & mobase.ModState.ACTIVE:
+                mods.setActive(folder.name, False)
+
+
+    def _plan_outputs(self, entries):
+        profile = Path(self._organizer.profilePath())
+        root = Path(self._organizer.modsPath()).resolve()
+        mods = self._organizer.modList()
+        outputs = {}
+        for entry in entries:
+            name = output_name(profile, entry.mod_name, entry.patch_name,
+                               entry.metadata.short_choice if entry.metadata else None)
+            path = root / name
+            if path in outputs:
+                raise ValueError(f"Two enabled recipes use the same output: {name}")
+            outputs[path] = entry
+
+        # Keep current outputs in their MO2 slots. Remove every other reserved folder,
+        # including older names and folders with missing or unreadable metadata.
+        folders = [p for p in root.iterdir() if p.name.casefold().startswith("[patched]") and p.is_dir()]
+        if any(folder.resolve() != folder for folder in folders):
+            raise RuntimeError("Cannot clean linked [PATCHED] folders in the mods directory.")
+        obsolete = [folder for folder in folders if folder not in outputs]
+        if obsolete:
+            # removeMod renumbers MO2's live mods before the profile writer catches up.
+            # Change the directories as a batch while the profile still has valid indices.
+            try:
+                for folder in obsolete:
+                    self._remove_tree(folder)
+            finally:
+                self._organizer.refresh()
+            self._append_status_text("\n".join(f"Removed {folder.name}" for folder in obsolete))
+        elif any(mods.getMod(folder.name) is None for folder in folders):
+            self._organizer.refresh()
+        for folder in folders:
+            if folder not in outputs:
+                continue
+            mod = mods.getMod(folder.name)
+            if mod is None or Path(mod.absolutePath()).resolve() != folder:
+                raise RuntimeError(f"Could not identify generated mod {folder.name}")
+            if mods.state(folder.name) & mobase.ModState.ACTIVE:
+                mods.setActive(folder.name, False)
+            self._clear_patcher_mod_dir(folder)
+        for name in (self._patcher_mod_name(), PATCHER_MOD_BASE_NAME):
+            if name in self._profile_mod_order() and mods.state(name) & mobase.ModState.ACTIVE:
+                mods.setActive(name, False)
+
+        placements = []
+        anchors = {}
+        created = False
+        for path, entry in outputs.items():
+            name = path.name
+            owner = {"profile": profile.name, "source": entry.mod_name, "patch": entry.patch_name,
+                     "package": True}
+            if entry.metadata:
+                owner.update(recipe_id=entry.metadata.recipe_id, short_choice=entry.metadata.short_choice)
+            pending = False
+            if not path.exists():
+                mod = self._organizer.createMod(mobase.GuessedString(name))
+                if mod is None or not path.is_dir():
+                    raise RuntimeError(f"Could not create {name}")
+                pending = created = True
+            else:
+                marker = existing_output_marker(path)
+                if marker.is_file():
+                    try:
+                        previous = json.loads(marker.read_text(encoding="utf-8"))
+                        pending = isinstance(previous, dict) and previous.get("positioned") is False
+                        if (isinstance(previous, dict) and previous.get("source") == entry.mod_name
+                                and previous.get("recipe_id", previous.get("patch")) == owner.get("recipe_id", owner["patch"])
+                                and "last_run" in previous):
+                            owner["last_run"] = previous["last_run"]
+                    except (OSError, ValueError):
+                        pass
+            write_output_marker(path, dict(owner, positioned=not pending))
+            if pending:
+                placements.append((path, anchors.get(entry.mod_name, entry.mod_name), owner))
+            anchors[entry.mod_name] = name
+        # createMod writes the folder but the profile's mod indices require a refresh.
+        if created or any(mods.priority(path.name) < 0 for path, _, _ in placements):
+            self._organizer.refresh()
+        for path, anchor, owner in placements:
+            current = mods.priority(path.name)
+            anchor_priority = mods.priority(anchor)
+            if min(current, anchor_priority) < 0:
+                raise RuntimeError(f"MO2 could not find {path.name} or {anchor} after refresh")
+            target = anchor_priority + int(current > anchor_priority)
+            if current != target:
+                mods.setPriority(path.name, target)
+            if mods.priority(path.name) != mods.priority(anchor) + 1:
+                raise RuntimeError(f"Could not position {path.name} after {anchor}")
+            write_output_marker(path, dict(owner, positioned=True))
+        return outputs
 
 
     def _test_entry_target_dir(self, entry: _PatcherEntry) -> Path:
@@ -1176,6 +1246,13 @@ class Kotor2PatcherTab(QWidget):
             error_count = int(match.group(1))
             warning_count = int(match.group(2))
 
+        counts = re.findall(r"(\d+)\s+warnings?,\s*(\d+)\s+errors?\b|warnings=(\d+)\s+errors=(\d+)",
+                            install_log_text, re.IGNORECASE)
+        if counts:
+            warnings, errors, result_warnings, result_errors = counts[-1]
+            warning_count = int(warnings or result_warnings)
+            error_count = int(errors or result_errors)
+
         for line in install_log_text.splitlines():
             stripped = line.strip()
             lower = stripped.lower()
@@ -1190,8 +1267,7 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _find_entry_patch_dir(self, entry: _PatcherEntry) -> Path | None:
-        mod_path = Path(self._organizer.modsPath()) / entry.mod_name
-        return self._find_patch_dir(mod_path)
+        return expand_package(entry.package)
 
 
     def _entry_ini_path(self, entry: _PatcherEntry) -> Path | None:
@@ -1212,55 +1288,9 @@ class Kotor2PatcherTab(QWidget):
         return self._find_entry_patch_dir(entry)
 
 
-    def _entry_namespace_info_name(self, entry: _PatcherEntry) -> str:
-        patch_dir = self._find_entry_patch_dir(entry)
-        if patch_dir is None:
-            return ""
-
-        namespaces_ini = patch_dir / "namespaces.ini"
-        if not namespaces_ini.exists():
-            return ""
-
-        parser = configparser.ConfigParser(interpolation=None)
-        parser.optionxform = str
-        try:
-            read_ini_with_fallbacks(parser, namespaces_ini)
-        except Exception:
-            return ""
-
-        if not parser.has_section(entry.patch_name):
-            return ""
-
-        return parser.get(entry.patch_name, "InfoName", fallback="").strip()
-
-
     def _entry_info_rtf_path(self, entry: _PatcherEntry) -> Path | None:
-        ini_path = self._entry_ini_path(entry)
-        patch_dir = self._find_entry_patch_dir(entry)
-        info_name = self._entry_namespace_info_name(entry)
-        candidates: list[Path | None] = []
-
-        if info_name:
-            info_rel = Path(info_name.replace("/", "\\"))
-            if info_rel.is_absolute():
-                candidates.append(info_rel)
-            else:
-                if ini_path:
-                    candidates.append(ini_path.parent / info_rel)
-                if patch_dir:
-                    candidates.append(patch_dir / info_rel)
-
-        candidates.extend(
-            [
-                (ini_path.parent / "info.rtf") if ini_path else None,
-                (patch_dir / "info.rtf") if patch_dir else None,
-            ]
-        )
-
-        for candidate in candidates:
-            if candidate and candidate.exists():
-                return candidate
-        return None
+        info = self._find_entry_patch_dir(entry) / "info.rtf"
+        return info if info.is_file() else None
 
 
     def _entry_log_path(self, entry: _PatcherEntry) -> Path:
@@ -1328,14 +1358,16 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _run_patcher(self):
-        enabled_entries = self._run_order_entries()
-        if not enabled_entries:
-            self._set_status_text("No enabled patches to run.")
+        if self._building:
             return
+        self._flush_item_changes()
+        self._entries = self._collect_patch_entries()
+        self._rebuild_tree_from_entries()
+        enabled_entries = self._run_order_entries()
 
-        patcher_dir = self._patcher_mod_dir()
         exe_path = Path(__file__).resolve().parent / "HoloPatcher.exe"
-        temp_root = Path(__file__).resolve().parent / "temp"
+        build_profile = self._organizer.profilePath()
+        build_temp = None
         log_dir = Path(__file__).resolve().parent / "logs"
 
         if not exe_path.exists():
@@ -1343,15 +1375,23 @@ class Kotor2PatcherTab(QWidget):
             return
 
         self._stop_patcher_requested = False
+        self._building = True
         self._set_runner_busy(True, "Running")
         try:
-            self._prepare_patcher_mod(manage_busy=False)
-            if self._stop_patcher_requested:
-                self._append_status_text("Run stopped by user during prepare.")
-                logger.warning("[KOTOR2 Patcher] Run stopped manually during prepare.")
-                return
-            temp_root.mkdir(parents=True, exist_ok=True)
+            outputs = self._plan_outputs(enabled_entries)
+            mods = self._organizer.modList()
+            root = Path(self._organizer.modsPath())
+            order = self._profile_mod_order()
+            active = {name for name in order if mods.state(name) & mobase.ModState.ACTIVE}
+            ordered = [root / name for name in order if root / name in outputs]
+            if len(ordered) != len(outputs):
+                raise RuntimeError("Generated mods missing from the current MO2 profile.")
+            build_temp = tempfile.TemporaryDirectory(prefix="kotorganizer-build-")
+            temp_root = Path(build_temp.name)
             log_dir.mkdir(parents=True, exist_ok=True)
+            patcher_dir = temp_root / ".working-game"
+            patcher_dir.mkdir()
+            workspace = PatchWorkspace(patcher_dir)
 
             lines = ["=== Patcher Run ===", ""]
             self._append_status_text("\n".join(lines))
@@ -1361,7 +1401,10 @@ class Kotor2PatcherTab(QWidget):
             warning_mods: list[str] = []
             error_mods: list[str] = []
 
-            for index, entry in enumerate(enabled_entries, start=1):
+            for index, output in enumerate(ordered, start=1):
+                if self._organizer.profilePath() != build_profile:
+                    raise RuntimeError("Profile changed during patch build.")
+                entry = outputs[output]
                 if self._stop_patcher_requested:
                     lines.append("Run stopped by user.")
                     break
@@ -1370,25 +1413,37 @@ class Kotor2PatcherTab(QWidget):
                 self._set_runner_activity(f"Running {index}/{len(enabled_entries)}")
                 self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}")
 
-                temp_mod, error = self._stage_patch_for_run(entry, temp_root)
-                if temp_mod is None:
-                    lines.append(f"  SKIPPED: {error}")
-                    failures += 1
-                    self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}\n  SKIPPED: {error}")
-                    continue
-
-                temp_patch = temp_mod / "tslpatchdata"
-                cmd = [
-                    str(exe_path),
-                    "--install",
-                    "--game-dir",
-                    str(patcher_dir),
-                    "--tslpatchdata",
-                    str(temp_patch),
-                    "--yes",
-                    "--non-interactive",
-                ]
+                started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                temp_mod = None
+                live_output = raw_install_log = prepare_log = ""
+                status_line = "STOPPED"
                 try:
+                    temp_mod, error = self._stage_patch_for_run(entry, temp_root)
+                    if temp_mod is None:
+                        lines.append(f"  SKIPPED: {error}")
+                        failures += 1
+                        self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}\n  SKIPPED: {error}")
+                        status_line = f"SKIPPED: {error}"
+                        break
+
+                    inputs = [root / name for name in reversed(order[:order.index(output.name)]) if name in active]
+                    temp_patch = temp_mod / "tslpatchdata"
+                    cmd = [
+                        str(exe_path),
+                        "--install",
+                        "--game-dir",
+                        str(patcher_dir),
+                        "--tslpatchdata",
+                        str(temp_patch),
+                        "--yes",
+                        "--non-interactive",
+                    ]
+                    prepare_log = self._prepare_target_dir_for_entries(
+                        patcher_dir, [entry], output.name, update_runner_log=False, active_mods=inputs, workspace=workspace)
+                    workspace.finish_prepare()
+                    self._append_status_text(prepare_log)
+                    if self._stop_patcher_requested:
+                        break
                     self._append_live_status_text("\n\nHoloPatcher live log:\n")
                     returncode, live_output = self._run_holopatcher_process(
                         cmd,
@@ -1402,17 +1457,17 @@ class Kotor2PatcherTab(QWidget):
                     if install_log.exists():
                         shutil.copy2(install_log, log_dir / f"{self._safe_name(label)}.txt")
                         raw_install_log = install_log.read_text(encoding="utf-8", errors="ignore").strip()
-                        install_log_text, patch_error_count, patch_warning_count, patch_aborted = self._parse_install_log_summary(raw_install_log)
-                        warning_count += patch_warning_count
-                        error_count += patch_error_count
-                        if patch_aborted and patch_error_count == 0:
-                            error_count += 1
-                        if patch_warning_count and label not in warning_mods:
-                            warning_mods.append(label)
-                        if patch_error_count and label not in error_mods:
-                            error_mods.append(label)
-                        if patch_aborted and label not in error_mods:
-                            error_mods.append(label)
+                    _, patch_error_count, patch_warning_count, patch_aborted = self._parse_install_log_summary(
+                        raw_install_log + "\n" + live_output)
+                    if (returncode or patch_aborted) and not self._stop_patcher_requested:
+                        patch_error_count = max(1, patch_error_count)
+                    warning_count += patch_warning_count
+                    error_count += patch_error_count
+                    if patch_warning_count:
+                        warning_mods.append(label)
+                    if patch_error_count:
+                        error_mods.append(label)
+                    install_log_text = raw_install_log
                     if install_log_text and not live_output.strip():
                         self._append_live_status_text(f"\nHoloPatcher log:\n{install_log_text}\n")
                     if self._stop_patcher_requested:
@@ -1425,6 +1480,12 @@ class Kotor2PatcherTab(QWidget):
                         failures += 1
                         status_line = "  FAILED: install log reported errors"
                     elif returncode == 0:
+                        if self._organizer.profilePath() != build_profile:
+                            raise RuntimeError("Profile changed during patch build.")
+                        workspace.publish(output)
+                        if not mods.setActive(output.name, True):
+                            raise RuntimeError(f"Could not activate {output.name}")
+                        active.add(output.name)
                         lines.append("  SUCCESS")
                         status_line = "  SUCCESS"
                     else:
@@ -1432,15 +1493,30 @@ class Kotor2PatcherTab(QWidget):
                         failures += 1
                         status_line = f"  FAILED: exit {returncode}"
                     self._append_status_text(status_line)
+                    if failures:
+                        break
                 except Exception as exc:
-                    lines.append(f"  ERROR: {exc}")
+                    status_line = f"ERROR: {exc}"
+                    lines.append(status_line)
                     failures += 1
                     self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}\n  ERROR: {exc}")
+                    break
                 finally:
                     self._current_patcher_process = None
-                    self._remove_tree_if_exists(temp_mod)
+                    if temp_mod is not None:
+                        self._remove_tree_if_exists(temp_mod)
+                    metadata = json.loads(existing_output_marker(output).read_text(encoding="utf-8"))
+                    metadata["last_run"] = {
+                        "started_at": started,
+                        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "result": status_line.strip(),
+                        "log": (raw_install_log or live_output or prepare_log).splitlines(),
+                    }
+                    write_output_marker(output, metadata)
+                    output_mod = mods.getMod(output.name)
+                    if output_mod is not None:
+                        self._organizer.modDataChanged(output_mod)
 
-            self._remove_tree_if_exists(temp_root)
             lines.append("")
             lines.append(f"Completed with {failures} failure(s).")
             summary_lines = [f"Completed with {failures} failure(s).", ""]
@@ -1473,10 +1549,15 @@ class Kotor2PatcherTab(QWidget):
                     f"[KOTOR2 Patcher] Run succeeded: {len(enabled_entries)} patch(es), "
                     f"{error_count} error(s), {warning_count} warning(s)."
                 )
+        except Exception as exc:
+            logger.exception("Patch build failed")
+            self._append_status_text(f"Patch build failed: {exc}")
         finally:
+            self._building = False
             self._set_runner_busy(False)
             self._current_patcher_process = None
-            self._remove_dummy_game_exes(patcher_dir)
+            if build_temp is not None:
+                build_temp.cleanup()
             refresh_mo2(self._organizer, self)
 
 
@@ -1610,7 +1691,8 @@ class Kotor2PatcherTab(QWidget):
             item = _PatcherItem(["", "", entry.mod_name, entry.patch_name, entry.description, str(entry.priority)])
             for col in range(PATCHER_TREE_COLUMN_COUNT):
                 item.setSizeHint(col, self._patcher_row_size)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+            item.setToolTip(COL_ENABLED, "Managed in the Patch Data tab")
             item.setCheckState(COL_ENABLED, Qt.CheckState.Checked if entry.enabled else Qt.CheckState.Unchecked)
             item.setData(COL_PRIORITY, Qt.ItemDataRole.UserRole, entry.priority)
             item.setData(COL_ENABLED, ROLE_INI_PATH, entry.ini_short_path)
@@ -1804,7 +1886,16 @@ class Kotor2PatcherTab(QWidget):
         log_path = self._entry_log_path(entry)
         info_text = self._extract_rtf_text(info_path) if info_path else ""
         ini_text = ini_path.read_text(encoding="utf-8", errors="ignore") if ini_path else ""
-        log_text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.exists() else ""
+        output = output_name(Path(self._organizer.profilePath()), entry.mod_name, entry.patch_name,
+                             entry.metadata.short_choice if entry.metadata else None)
+        marker = existing_output_marker(Path(self._organizer.modsPath()) / output)
+        last_run = {}
+        if marker.is_file():
+            last_run = json.loads(marker.read_text(encoding="utf-8")).get("last_run", {})
+        if last_run:
+            log_text = "\n".join([last_run["started_at"], last_run["result"], "", *last_run["log"]])
+        else:
+            log_text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.exists() else ""
         conflict_rows = self._selected_conflict_rows(item)
         dialog = _PatcherDetailsDialog(self, self, entry, conflict_rows, info_text, info_path, ini_text, log_text)
         dialog.exec()
