@@ -5,8 +5,8 @@ from zipfile import BadZipFile, ZipFile
 import mobase
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPlainTextEdit,
-    QPushButton, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QMessageBox,
+    QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from patcher_entries import discover_packages, output_name, save_packages
@@ -21,7 +21,6 @@ class PatchDataTab(QWidget):
         self.profile = None
         self.all_packages = []
         self.packages = []
-        self.preview_key = None
         self.file_edits = []
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Mod", "Option", "Status / change"])
@@ -29,15 +28,6 @@ class PatchDataTab(QWidget):
         self.tree.header().setStretchLastSection(True)
         self.tree.setColumnWidth(0, 325)
         self.tree.setColumnWidth(1, 180)
-        self.recipe = QPlainTextEdit()
-        self.recipe.setReadOnly(True)
-        self.files = QListWidget()
-        preview = QTabWidget()
-        preview.addTab(self.recipe, "changes.ini")
-        preview.addTab(self.files, "Package files")
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.addWidget(self.tree)
-        split.addWidget(preview)
         self.summary = QLabel()
         refresh = QPushButton("Refresh")
         runner = QPushButton("Open Patcher")
@@ -50,8 +40,7 @@ class PatchDataTab(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
         layout.addWidget(self.summary)
-        layout.addWidget(split)
-        self.tree.currentItemChanged.connect(self.show_package)
+        layout.addWidget(self.tree)
         self.tree.itemExpanded.connect(self.expand_targets)
         self.tree.itemChanged.connect(self.toggle)
         self.timer = QTimer(self)
@@ -87,7 +76,6 @@ class PatchDataTab(QWidget):
     def draw(self, key):
         expanded = {self.tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
                     for i in range(self.tree.topLevelItemCount()) if self.tree.topLevelItem(i).isExpanded()}
-        self.preview_key = None
         self.file_edits.clear()
         self.tree.blockSignals(True)
         try:
@@ -112,7 +100,6 @@ class PatchDataTab(QWidget):
             self.tree.blockSignals(False)
         self.summary.setText("Packages are listed by source mod priority. Builds follow [PATCHED] output priority." if self.packages
                              else "No enabled mods contain .patchdata packages.")
-        self.show_package()
 
     def package_item(self):
         item = self.tree.currentItem()
@@ -131,11 +118,8 @@ class PatchDataTab(QWidget):
         package = self.packages[self.tree.indexOfTopLevelItem(item)]
         nodes = {(): item}
         try:
-            if self.preview_key == package.key:
-                text = self.recipe.toPlainText()
-            else:
-                with ZipFile(package.path) as archive:
-                    text = self.decode_recipe(archive.read("changes.ini"))
+            with ZipFile(package.path) as archive:
+                text = self.decode_recipe(archive.read("changes.ini"))
             for parts, action, edits in sorted(patch_changes(text), key=lambda change: change[0]):
                 parent = item
                 for depth, label in enumerate(parts, 1):
@@ -180,26 +164,6 @@ class PatchDataTab(QWidget):
             return data.decode("utf-8-sig")
         except UnicodeDecodeError:
             return data.decode("cp1252", errors="replace")
-
-    def show_package(self, *_):
-        index = self.tree.indexOfTopLevelItem(self.package_item())
-        if index >= 0 and self.preview_key == self.packages[index].key:
-            return
-        self.preview_key = None
-        self.recipe.clear()
-        self.files.clear()
-        if index < 0:
-            return
-        package = self.packages[index]
-        try:
-            with ZipFile(package.path) as archive:
-                names = sorted(info.filename for info in archive.infolist() if not info.is_dir())
-                self.files.addItems(names)
-                data = archive.read("changes.ini")
-            self.recipe.setPlainText(self.decode_recipe(data))
-            self.preview_key = package.key
-        except (OSError, BadZipFile, KeyError, RuntimeError, ValueError) as error:
-            self.recipe.setPlainText(f"Cannot read {package.path.name}\n{error}")
 
     def generated_name(self, package):
         return output_name(self.profile, package.path.parent.name, package.path.name,
