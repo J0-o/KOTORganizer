@@ -1398,6 +1398,7 @@ class Kotor2SyncTab(QWidget):
 
     def _refresh_cleared_mods(self):
         self._sync_progress_lines.append("Moved existing mods aside. Installing the build.")
+        self._progress_window.log.appendPlainText(self._sync_progress_lines[-1])
         self._details.setPlainText("\n".join(self._sync_progress_lines))
         _refresh_mo2_now(self._organizer, self)
 
@@ -1408,18 +1409,20 @@ class Kotor2SyncTab(QWidget):
             self._progress_window.status.setText(f"{current}/{total} · {mod_name} — {status}")
         self._summary_label.setText(f"Syncing {current}/{total}: {mod_name}")
         self._sync_progress_lines.append(f"[{current}/{total}] {mod_name}: {status}")
+        self._progress_window.log.appendPlainText(self._sync_progress_lines[-1])
         self._sync_progress_lines = self._sync_progress_lines[-80:]
         self._details.setPlainText("\n".join(self._sync_progress_lines))
         self._details.verticalScrollBar().setValue(self._details.verticalScrollBar().maximum())
 
     def _finish_sync(self, result: SyncInstallResult):
-        self._progress_window.progress.setValue(result.mod_count)
+        self._progress_window.progress.setRange(0, 0)
         self._progress_window.status.setText("Finalizing installed mods…")
         self._progress_window.stop.setEnabled(False)
         details = [f"Synced {result.mod_count} mod(s).", f"Updated: {Path(self._organizer.profilePath()) / 'modlist.txt'}"]
         if result.warnings:
             details.extend(["", "Warnings:", *result.warnings[:30]])
         self._details.setPlainText("\n".join(details))
+        self._progress_window.log.appendPlainText("\n".join(details))
         self._summary_label.setText(f"Synced {result.mod_count} mods")
         _log_info(f"Sync finished: {result.mod_count} mod(s).")
         for warning in result.warnings[:30]:
@@ -1487,7 +1490,9 @@ class Kotor2SyncTab(QWidget):
             self._progress_window.stop.hide()
             patch_message = run_after_sync(self._progress_window)
             self._details.appendPlainText(patch_message or "Patcher finished.")
+            self._progress_window.log.appendPlainText(patch_message or "Patcher finished.")
             self._progress_window.status.setText("Resolving texture conflicts…")
+            self._progress_window.log.appendPlainText("Resolving texture conflicts…")
             self._run_texture_auto_fix_after_sync()
             self._summary_label.setText(patch_message or "Sync, patcher, and texture autofix complete")
             self._progress_window.finish(patch_message or "Sync Complete")

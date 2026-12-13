@@ -1629,19 +1629,22 @@ class Kotor2PatcherTab(QWidget):
             raise RuntimeError("A patch build is already running.")
         runner = self._get_runner_dialog()
         parent, flags, size = runner.parentWidget(), runner.windowFlags(), runner.size()
+        previous_log = self._runner_log_text
         runner.setParent(progress_window, Qt.WindowType.Widget)
         runner._run_patcher_btn.hide()
-        progress_window.content.insertWidget(0, runner, 2)
-        if progress_window.slides:
-            screen_width = progress_window.screen().availableGeometry().width()
-            progress_window.resize(max(progress_window.width(), min(1180, screen_width - 32)), progress_window.height())
+        progress_window.left_panel.addWidget(runner)
+        progress_window.left_panel.setCurrentWidget(runner)
         runner.show()
         try:
             self._refresh_now()
             return self._run_patcher()
         finally:
             runner.hide()
-            progress_window.content.removeWidget(runner)
+            run_log = self._runner_log_text.removeprefix(previous_log).strip()
+            if run_log:
+                progress_window.log.appendPlainText(run_log)
+            progress_window.left_panel.setCurrentWidget(progress_window.log)
+            progress_window.left_panel.removeWidget(runner)
             runner.setParent(parent, flags)
             runner.resize(size)
             runner._run_patcher_btn.show()
