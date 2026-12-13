@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 
 from archive_service import ArchiveService
 from hash_utils import file_hash
-from kson_io import BUILD_SUFFIXES, load_kson
+from kson_io import BUILD_SUFFIX, load_kson
 from mega_download import completed_mega_download, is_mega_url
 from sync_installer import SyncInstallResult
 from sync_workers import (
@@ -1085,7 +1085,7 @@ class Kotor2SyncTab(QWidget):
 
     def _is_game_kson_name(self, name: str) -> bool:
         lowered = Path(name).name.lower()
-        if not lowered.endswith(BUILD_SUFFIXES):
+        if not lowered.endswith(BUILD_SUFFIX):
             return False
         if self._build_key() == "kotor2":
             return lowered.startswith("kotor2")
@@ -1662,8 +1662,8 @@ class Kotor2SyncTab(QWidget):
                 self._sync_temp_kson_path = None
 
             handle, temp_name = tempfile.mkstemp(
-                prefix=f"{self._build_key()}_sync_",
-                suffix=".json",
+                prefix="sync_filtered_",
+                suffix=BUILD_SUFFIX,
                 dir=str(self._cache_path().parent),
             )
             os.close(handle)
@@ -1684,7 +1684,7 @@ class Kotor2SyncTab(QWidget):
 
 
     def _cache_path(self) -> Path:
-        return self._kson_dir() / f"{self._build_key()}_latest_build.kson"
+        return self._kson_dir() / f"{self._build_key()}_latest_build{BUILD_SUFFIX}"
 
 
     def _sync_skip_state_path(self) -> Path:
@@ -1722,7 +1722,7 @@ class Kotor2SyncTab(QWidget):
 
     def _is_game_kson_path(self, path: str) -> bool:
         name = Path(path).name.lower()
-        if not name.endswith(BUILD_SUFFIXES):
+        if not name.endswith(BUILD_SUFFIX):
             return False
         if self._build_key() == "kotor2":
             return name.startswith("kotor2")
@@ -2019,7 +2019,7 @@ class Kotor2SyncTab(QWidget):
         if not path.exists():
             return {}
         try:
-            payload = load_kson(path)
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return {}
         skipped = payload.get("skipped", {}) if isinstance(payload, dict) else {}

@@ -8,13 +8,18 @@ from py7z.entry import ArchiveEntryInput
 
 
 BUILD_SUFFIX = ".kbuild"
-BUILD_SUFFIXES = (BUILD_SUFFIX, ".kson")
 
 
 _SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf'\x1c"
 
 
+def _require_build_name(path: Path):
+    if path.suffix.casefold() != BUILD_SUFFIX:
+        raise ValueError(f"Expected a {BUILD_SUFFIX} file: {path.name}")
+
+
 def load_kson(path: Path) -> dict:
+    _require_build_name(path)
     data = path.read_bytes()
     if not data.startswith(_SEVEN_ZIP_SIGNATURE):
         return _decode_json(data, path.name)
@@ -27,6 +32,7 @@ def load_kson(path: Path) -> dict:
 
 
 def load_kson_bytes(data: bytes, source_name: str) -> dict:
+    _require_build_name(Path(source_name))
     if not data.startswith(_SEVEN_ZIP_SIGNATURE):
         return _decode_json(data, source_name)
     with tempfile.TemporaryDirectory(prefix="kotorganizer_kson_read_") as temp_dir:

@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from archive_service import ArchiveService
-from kson_io import BUILD_SUFFIXES, load_kson, load_kson_bytes
+from kson_io import BUILD_SUFFIX, load_kson, load_kson_bytes
 from sync_installer import install_kson_build
 
 
@@ -146,7 +146,7 @@ class _FetchWorker(QObject):
             if item.get("type") == "blob" and self._is_game_kson_path(str(item.get("path", "")))
         ]
         if not files:
-            raise RuntimeError(f"No {self._build_key} build files (.kbuild or .kson) found on {branch}.")
+            raise RuntimeError(f"No {self._build_key} build files (.kbuild) found on {branch}.")
         latest = sorted(files, key=self._kson_sort_key, reverse=True)[:3]
         return [
             (f"https://raw.githubusercontent.com/{self._repo}/{branch}/{quote(path)}", Path(path).name)
@@ -215,7 +215,7 @@ class _FetchWorker(QObject):
 
     def _is_game_kson_path(self, path: str) -> bool:
         name = Path(path).name.lower()
-        if not name.endswith(BUILD_SUFFIXES):
+        if not name.endswith(BUILD_SUFFIX):
             return False
         if self._build_key == "kotor2":
             return name.startswith("kotor2")
