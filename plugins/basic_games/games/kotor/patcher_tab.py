@@ -556,7 +556,8 @@ class Kotor2PatcherTab(QWidget):
             for mod_name in order
         }
         entries = collect_patch_entries(mods_root, order, active_state, require_single=require_single)
-        self._ensure_patcher_category(entries)
+        if self._game.gameShortName().lower() == "kotor2":
+            self._ensure_patcher_category(entries)
         return entries
 
 
