@@ -1004,6 +1004,12 @@ class Kotor2PatcherTab(QWidget):
         # createMod writes the folder but the profile's mod indices require a refresh.
         if created or any(mods.priority(path.name) < 0 for path, _, _ in placements):
             self._organizer.refresh()
+        for path in outputs:
+            mod = mods.getMod(path.name)
+            if mod is None:
+                raise RuntimeError(f"MO2 could not find {path.name} after refresh")
+            if "[PATCHED]" not in mod.categories():
+                mod.addCategory("[PATCHED]")
         for path, anchor, owner in placements:
             current = mods.priority(path.name)
             anchor_priority = mods.priority(anchor)

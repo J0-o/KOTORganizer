@@ -40,7 +40,7 @@ An Auto Fix button is included to resolve supported texture conflicts based on t
 
 ## TSLPatcher Management
 
-Open **Patch Data** to inspect the files and fields each enabled mod patches. Use the MO2 mod list to enable or disable a source mod. Run the patcher to create a `[PATCHED] Mod Name` output below each source. Move these outputs in MO2's left panel to control their priority against loose mods, then rebuild. The Patch Data tab lists packages in source mod priority order. Install each option in a separate mod folder with one .patchdata file. Rebuild when switching profiles to generate outputs for the active profile.
+Open **Patch Data** to inspect the files and fields each enabled mod patches. Use the MO2 mod list to enable or disable a source mod. Run the patcher to create a `[PATCHED] Mod Name` output in the `[PATCHED]` category below each source. Move these outputs in MO2's left panel to control their priority against loose mods, then rebuild. The Patch Data tab lists packages in source mod priority order. Install each option in a separate mod folder with one .patchdata file. Rebuild when switching profiles to generate outputs for the active profile.
 
 Choose **Open HoloPatcher** in **Patch Data**, then **Start** to run all .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
 
