@@ -3,8 +3,8 @@ from PyQt6.QtGui import QColor, QPainter, QPalette
 from PyQt6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
-    QStyleOptionSlider,
     QStyleOptionViewItem,
+    QStyleOptionSlider,
     QTreeWidget,
     QTreeWidgetItem,
     QWidget,
@@ -252,39 +252,3 @@ class _ModListScrollbarMarkerOverlay(QWidget):
         for row, index in enumerate(indices):
             if self._matches_highlight(index):
                 painter.drawRect(2, int(row * scale) - 2, marker_width, 3)
-
-
-
-class _PatcherCheckboxDelegate(QStyledItemDelegate):
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
-        item_option = QStyleOptionViewItem(option)
-        self.initStyleOption(item_option, index)
-        super().paint(painter, item_option, index)
-        tree = option.widget
-        if isinstance(tree, QTreeWidget):
-            style = tree.style()
-            indicator_rect = style.subElementRect(
-                QStyle.SubElement.SE_ItemViewItemCheckIndicator,
-                item_option,
-                tree,
-            )
-            if indicator_rect.isValid() and not indicator_rect.isEmpty():
-                indicator_option = QStyleOptionViewItem(item_option)
-                indicator_option.rect = indicator_rect
-                indicator_option.state &= ~(
-                    QStyle.StateFlag.State_On
-                    | QStyle.StateFlag.State_Off
-                    | QStyle.StateFlag.State_NoChange
-                )
-                if item_option.checkState == Qt.CheckState.Checked:
-                    indicator_option.state |= QStyle.StateFlag.State_On
-                elif item_option.checkState == Qt.CheckState.PartiallyChecked:
-                    indicator_option.state |= QStyle.StateFlag.State_NoChange
-                else:
-                    indicator_option.state |= QStyle.StateFlag.State_Off
-                style.drawPrimitive(
-                    QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,
-                    indicator_option,
-                    painter,
-                    tree,
-                )

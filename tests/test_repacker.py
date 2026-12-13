@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/basic_games/games/kotor"))
-from patcher_entries import output_name, collect_patch_entries, discover_packages, save_packages
+from patcher_entries import output_name, collect_patch_entries, discover_packages
 from repacker import Option, add_only_conflicts, expand_package, package_names, recipe_metadata, recipe_options, split_recipe
 
 
@@ -41,16 +41,13 @@ class RepackerTests(unittest.TestCase):
         generated = output_name(self.root, "Test", self.package.name, "Main")
         order = ["Test", "Other", generated]
         def discover():
-            return discover_packages(mods, order, {"Test": True}, {}, self.root)[0]
+            return discover_packages(mods, order, {"Test": True})[0]
         before = discover()
-        before.enabled = False
-        save_packages(self.root, [before])
         self.package.rename(self.package.with_name("renamed.patchdata"))
         after = discover()
         self.assertEqual(after.key, before.key)
-        self.assertFalse(after.enabled)
         self.assertEqual(after.option_name, "Main Mod Installation")
-        entries = collect_patch_entries(mods, order, {}, {"Test": True}, self.root)
+        entries = collect_patch_entries(mods, order, {"Test": True}, self.root)
         self.assertEqual(entries[0].priority, 2)
         self.assertEqual(output_name(self.root, "Test", after.path.name, after.metadata.short_choice), generated)
 
@@ -98,9 +95,9 @@ class RepackerTests(unittest.TestCase):
             recipe = archive.read("changes.ini")
             self.assertNotIn(b"File0=asset.tga", recipe)
             self.assertIn(b"Replace1=guard.utc", recipe)
-        entries = collect_patch_entries(self.package.parents[1], ["Test"], {}, {"Test": True})
+        entries = collect_patch_entries(self.package.parents[1], ["Test"], {"Test": True})
         self.assertEqual(len(entries), 1)
-        self.assertEqual(collect_patch_entries(self.package.parents[1], ["Test"], {}, {"Test": False}), [])
+        self.assertEqual(collect_patch_entries(self.package.parents[1], ["Test"], {"Test": False}), [])
         self.assertTrue(any(op.location == r"modules\area.mod" for op in entries[0].operations))
         self.assertEqual((expand_package(self.package) / "guard.utc").read_bytes(), b"template")
 
@@ -154,23 +151,23 @@ class RepackerTests(unittest.TestCase):
         (mixed / "changes.ini").write_text("[Settings]\nWindowCaption=Ignored\n")
         order = ["Legacy", "Test", "Second"]
         active = dict.fromkeys(order, True)
-        packages = discover_packages(mods, order, active, {}, self.root)
-        packages.reverse()
-        packages[1].enabled = False
-        save_packages(self.root, packages)
+        (self.root / "patchdata_order.json").write_text(
+            '[{"package":"Second/Another.patchdata","enabled":false}]')
         new = mods / "New/New.patchdata"
         new.parent.mkdir()
         new.write_bytes(self.package.read_bytes())
         active["New"] = True
         generated = output_name(self.root, "Test", self.package.name)
         moved = [generated, "Second", "New", "Test", "Legacy"]
-        visible = discover_packages(mods, moved, active, {}, self.root)
+        visible = discover_packages(mods, moved, active)
         self.assertEqual([p.path for p in visible], [mods / "Second/Another.patchdata",
                          mods / "Second/Extra.patchdata", new, self.package])
-        entries = collect_patch_entries(mods, moved, {}, active, self.root)
+        entries = collect_patch_entries(mods, moved, active, self.root)
         self.assertTrue(all(e.mod_name != "Legacy" for e in entries))
-        run = [e for e in sorted(entries, key=lambda e: e.priority) if e.enabled]
-        self.assertEqual([e.package for e in run], [self.package, mods / "Second/Extra.patchdata", new])
-        other = discover_packages(mods, order, active, {}, self.root / "other")
-        self.assertTrue(all(p.enabled for p in other))
-        self.assertNotEqual(packages[0].key, other[0].key)
+        run = [e for e in sorted(entries, key=lambda e: e.priority)]
+        self.assertEqual([e.package for e in run], [self.package, mods / "Second/Another.patchdata",
+                                                   mods / "Second/Extra.patchdata", new])
+        active["Second"] = False
+        self.assertEqual([p.path for p in discover_packages(mods, moved, active)], [new, self.package])
+        self.assertEqual([e.package for e in collect_patch_entries(mods, moved, active, self.root)],
+                         [new, self.package])

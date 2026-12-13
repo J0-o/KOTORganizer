@@ -40,9 +40,9 @@ An Auto Fix button is included to resolve supported texture conflicts based on t
 
 ## TSLPatcher Management
 
-Open **Patch Data** to inspect a repacked mod’s recipe and package files. The checkbox controls the recipe independently of the mod’s loose assets. Run the patcher to create a profile-specific `[PATCHED] Mod Name (Profile)` output below each source. Move these outputs in MO2's left panel to control their priority against loose mods, then rebuild. The Patch Data tab lists packages in source mod priority order. Packages in the same mod appear in filename order.
+Open **Patch Data** to inspect the files and fields each enabled mod patches. Use the MO2 mod list to enable or disable a source mod. Run the patcher to create a profile-specific `[PATCHED] Mod Name (Profile)` output below each source. Move these outputs in MO2's left panel to control their priority against loose mods, then rebuild. The Patch Data tab lists packages in source mod priority order. Packages in the same mod appear in filename order.
 
-The Patcher tab runs checked .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
+The Patcher tab runs all .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
 
 Double-clicking a patcher mod shows more detail, including:
 

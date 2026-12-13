@@ -56,7 +56,6 @@ class _PatcherDetailsDialog(QDialog):
                     f"Patch: {entry.patch_name}",
                     f"Description: {entry.description or '(none)'}",
                     f"Priority: {entry.priority}",
-                    f"Enabled: {entry.enabled}",
                     f"INI: {entry.ini_short_path}",
                 ]
             )

@@ -54,7 +54,6 @@ PATCHER_CATEGORY_NAME = "[ PATCHER ]"
 from patcher_constants import (
     COL_CONFLICTS,
     COL_DESCRIPTION,
-    COL_ENABLED,
     COL_MOD,
     COL_PATCH,
     COL_PRIORITY,
@@ -75,7 +74,6 @@ from patcher_constants import (
 from patcher_delegates import (
     _ModListContainsFileDelegate,
     _ModListScrollbarMarkerOverlay,
-    _PatcherCheckboxDelegate,
     _PatcherConflictOverview,
     _PatcherItem,
 )
@@ -198,7 +196,6 @@ class Kotor2PatcherTab(QWidget):
         self._active_conflict_key: str | None = None
         self._entries: list[_PatcherEntry] = []
         self._last_profile_order: tuple[str, ...] = tuple()
-        self._pending_checkbox_sync = False
         self._pending_click_entry_key: str | None = None
         self._stop_patcher_requested = False
         self._building = False
@@ -227,7 +224,7 @@ class Kotor2PatcherTab(QWidget):
 
         self._tree = QTreeWidget()
         self._tree.setColumnCount(PATCHER_TREE_COLUMN_COUNT)
-        self._tree.setHeaderLabels(["Ena", "Conflicts", "Mod", "Patch", "Description", "Priority"])
+        self._tree.setHeaderLabels(["Conflicts", "Mod", "Patch", "Description", "Priority"])
         configure_tree_widget(
             self._tree,
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
@@ -236,13 +233,11 @@ class Kotor2PatcherTab(QWidget):
             mouse_tracking=True,
         )
         self._apply_tree_style()
-        self._tree.itemChanged.connect(self._on_item_changed)
         self._tree.itemClicked.connect(self._on_item_clicked)
         self._tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self._tree.currentItemChanged.connect(self._on_current_item_changed)
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._on_tree_context_menu)
-        self._tree.setItemDelegateForColumn(COL_ENABLED, _PatcherCheckboxDelegate(self._tree))
         header_view = self._tree.header()
         header_view.setSectionsClickable(True)
         set_header_resize_mode(header_view, QHeaderView.ResizeMode.Interactive, PATCHER_TREE_COLUMN_COUNT)
@@ -254,7 +249,6 @@ class Kotor2PatcherTab(QWidget):
                 self._tree.iconSize().height(),
             ),
         )
-        self._tree.setColumnWidth(COL_ENABLED, 42)
         self._tree.setColumnWidth(COL_CONFLICTS, 76)
         self._tree.setColumnWidth(COL_MOD, 220)
         self._tree.setColumnWidth(COL_PATCH, 130)
@@ -273,10 +267,6 @@ class Kotor2PatcherTab(QWidget):
         self._order_watch_timer = QTimer(self)
         self._order_watch_timer.setInterval(500)
         self._order_watch_timer.timeout.connect(self._check_mod_order_changed)
-        self._checkbox_sync_timer = QTimer(self)
-        self._checkbox_sync_timer.setSingleShot(True)
-        self._checkbox_sync_timer.setInterval(120)
-        self._checkbox_sync_timer.timeout.connect(self._flush_item_changes)
         self._click_select_timer = QTimer(self)
         self._click_select_timer.setSingleShot(True)
         self._click_select_timer.setInterval(180)
@@ -430,16 +420,15 @@ class Kotor2PatcherTab(QWidget):
     def _build_patch_conflict_states(
         self, entries: list[_PatcherEntry]
     ) -> dict[str, tuple[str, str]]:
-        enabled_entries = [entry for entry in entries if entry.enabled]
         hard_keys_by_entry = {
             f"{entry.mod_name}::{entry.patch_name}": self._hard_operation_conflict_keys(entry)
-            for entry in enabled_entries
+            for entry in entries
         }
         info_keys_by_entry = {
             f"{entry.mod_name}::{entry.patch_name}": self._informational_operation_conflict_keys(entry)
-            for entry in enabled_entries
+            for entry in entries
         }
-        order_index = {f"{entry.mod_name}::{entry.patch_name}": index for index, entry in enumerate(enabled_entries)}
+        order_index = {f"{entry.mod_name}::{entry.patch_name}": index for index, entry in enumerate(entries)}
         conflicts: dict[str, dict[str, set[str]]] = {
             entry_key: {"overwrites": set(), "overwritten": set(), "same": set()}
             for entry_key, keys in hard_keys_by_entry.items()
@@ -451,11 +440,11 @@ class Kotor2PatcherTab(QWidget):
             if keys
         }
 
-        for left_index, left in enumerate(enabled_entries):
+        for left_index, left in enumerate(entries):
             left_key = f"{left.mod_name}::{left.patch_name}"
             left_hard_keys = hard_keys_by_entry.get(left_key, set())
             left_info_keys = info_keys_by_entry.get(left_key, set())
-            for right in enabled_entries[left_index + 1 :]:
+            for right in entries[left_index + 1 :]:
                 right_key = f"{right.mod_name}::{right.patch_name}"
                 left_label = f"{left.mod_name} / {left.patch_name}"
                 right_label = f"{right.mod_name} / {right.patch_name}"
@@ -558,36 +547,17 @@ class Kotor2PatcherTab(QWidget):
         self.schedule_refresh()
 
 
-    def _load_enabled_state(self, profile_path=None) -> dict[tuple[str, str], bool]:
-        enabled: dict[tuple[str, str], bool] = {}
-        mod_list = self._organizer.modList()
-        for mod_name in self._profile_mod_order():
-            enabled[(mod_name, "Default")] = bool(mod_list.state(mod_name) & mobase.ModState.ACTIVE)
-        path = (profile_path / "tslpatch_order.json") if profile_path else self._json_path
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                for row in data.get("patches", []):
-                    key = (str(row.get("mod_name", "")), str(row.get("patch_name", "")))
-                    enabled[key] = bool(row.get("enabled", False))
-                return enabled
-            except Exception as e:
-                logger.warning(f"[KOTOR2] Failed to read patcher JSON state: {e}")
-        return enabled
-
-
     def _collect_patch_entries(self) -> list[_PatcherEntry]:
         profile = Path(self._organizer.profilePath())
         self._json_path = profile / "tslpatch_order.json"
         mods_root = Path(self._organizer.modsPath())
         order = self._profile_mod_order()
-        enabled_state = self._load_enabled_state()
         mod_list = self._organizer.modList()
         active_state = {
             mod_name: bool(mod_list.state(mod_name) & mobase.ModState.ACTIVE)
             for mod_name in order
         }
-        entries = collect_patch_entries(mods_root, order, enabled_state, active_state, profile)
+        entries = collect_patch_entries(mods_root, order, active_state, profile)
         self._ensure_patcher_category(entries)
         return entries
 
@@ -982,13 +952,6 @@ class Kotor2PatcherTab(QWidget):
                 mods.setActive(name, False)
 
 
-    def _owns_package_output(self, package):
-        return any(owner.get("package") and owner.get("source") == package.path.parent.name
-                   and (owner.get("patch") == package.path.name or
-                        (package.metadata and owner.get("recipe_id") == package.metadata.recipe_id))
-                   for _, owner in self._owned_outputs())
-
-
     def _source_states_changed(self, changes):
         self.schedule_refresh()
         disabled = {name for name, state in changes.items()
@@ -1210,26 +1173,6 @@ class Kotor2PatcherTab(QWidget):
         shutil.rmtree(path, onerror=_retry_writeable)
 
 
-    def _run_order_entries(self) -> list[_PatcherEntry]:
-        enabled_by_key: dict[str, bool] = {}
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            enabled_by_key[self._entry_key(item)] = item.checkState(COL_ENABLED) == Qt.CheckState.Checked
-
-        enabled_entries = [
-            entry
-            for entry in self._entries
-            if enabled_by_key.get(f"{entry.mod_name}::{entry.patch_name}", entry.enabled)
-        ]
-        return [
-            entry
-            for _original_index, entry in sorted(
-                enumerate(enabled_entries),
-                key=lambda item: (item[1].priority, item[0]),
-            )
-        ]
-
-
     @staticmethod
     def _parse_install_log_summary(install_log_text: str) -> tuple[str, int, int, bool]:
         cleaned_lines: list[str] = []
@@ -1360,10 +1303,9 @@ class Kotor2PatcherTab(QWidget):
     def _run_patcher(self):
         if self._building:
             return
-        self._flush_item_changes()
         self._entries = self._collect_patch_entries()
         self._rebuild_tree_from_entries()
-        enabled_entries = self._run_order_entries()
+        enabled_entries = sorted(self._entries, key=lambda entry: entry.priority)
 
         exe_path = Path(__file__).resolve().parent / "HoloPatcher.exe"
         build_profile = self._organizer.profilePath()
@@ -1574,9 +1516,6 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _selected_conflict_rows(self, active_item: QTreeWidgetItem) -> list[tuple[str, str]]:
-        if active_item.checkState(COL_ENABLED) != Qt.CheckState.Checked:
-            return []
-
         active_entry = self._entry_by_key(self._entry_key(active_item))
         if active_entry is None:
             return []
@@ -1589,8 +1528,6 @@ class Kotor2PatcherTab(QWidget):
         for i in range(self._tree.topLevelItemCount()):
             item = self._tree.topLevelItem(i)
             if item is active_item:
-                continue
-            if item.checkState(COL_ENABLED) != Qt.CheckState.Checked:
                 continue
             entry = self._entry_by_key(self._entry_key(item))
             if entry is None:
@@ -1617,7 +1554,7 @@ class Kotor2PatcherTab(QWidget):
         selected_marker = tree_selected_marker_color(self._tree)
         for i in range(self._tree.topLevelItemCount()):
             item = self._tree.topLevelItem(i)
-            color_name = item.data(COL_ENABLED, ROLE_OVERVIEW_COLOR)
+            color_name = item.data(COL_MOD, ROLE_OVERVIEW_COLOR)
             color = QColor(str(color_name)) if color_name else None
             if item is selected_item:
                 color = color if color is not None else selected_marker
@@ -1634,7 +1571,7 @@ class Kotor2PatcherTab(QWidget):
         active_entry = next(
             (
                 entry for entry in entries
-                if f"{entry.mod_name}::{entry.patch_name}" == self._active_conflict_key and entry.enabled
+                if f"{entry.mod_name}::{entry.patch_name}" == self._active_conflict_key
             ),
             None,
         )
@@ -1658,8 +1595,6 @@ class Kotor2PatcherTab(QWidget):
 
         overview_colors[self._active_conflict_key] = tree_selected_marker_color(self._tree)
         for entry in entries:
-            if not entry.enabled:
-                continue
             entry_key = f"{entry.mod_name}::{entry.patch_name}"
             if entry_key == self._active_conflict_key:
                 continue
@@ -1688,18 +1623,16 @@ class Kotor2PatcherTab(QWidget):
         self._tree.blockSignals(True)
         self._tree.clear()
         for entry in self._entries:
-            item = _PatcherItem(["", "", entry.mod_name, entry.patch_name, entry.description, str(entry.priority)])
+            item = _PatcherItem(["", entry.mod_name, entry.patch_name, entry.description, str(entry.priority)])
             for col in range(PATCHER_TREE_COLUMN_COUNT):
                 item.setSizeHint(col, self._patcher_row_size)
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-            item.setToolTip(COL_ENABLED, "Managed in the Patch Data tab")
-            item.setCheckState(COL_ENABLED, Qt.CheckState.Checked if entry.enabled else Qt.CheckState.Unchecked)
             item.setData(COL_PRIORITY, Qt.ItemDataRole.UserRole, entry.priority)
-            item.setData(COL_ENABLED, ROLE_INI_PATH, entry.ini_short_path)
-            item.setData(COL_ENABLED, ROLE_DESTINATION, entry.destination)
-            item.setData(COL_ENABLED, ROLE_INSTALL_PATHS, entry.install_paths)
-            item.setData(COL_ENABLED, ROLE_REQUIRED, entry.required)
-            item.setData(COL_ENABLED, ROLE_FILES, entry.files)
+            item.setData(COL_MOD, ROLE_INI_PATH, entry.ini_short_path)
+            item.setData(COL_MOD, ROLE_DESTINATION, entry.destination)
+            item.setData(COL_MOD, ROLE_INSTALL_PATHS, entry.install_paths)
+            item.setData(COL_MOD, ROLE_REQUIRED, entry.required)
+            item.setData(COL_MOD, ROLE_FILES, entry.files)
             item.setToolTip(COL_DESCRIPTION, entry.description)
             item.setToolTip(
                 COL_DESCRIPTION,
@@ -1716,7 +1649,7 @@ class Kotor2PatcherTab(QWidget):
                 item.setData(COL_CONFLICTS, ROLE_CONFLICT_SORT, 0)
             brush = conflict_brushes.get(item_key)
             overview_color = overview_colors.get(item_key)
-            item.setData(COL_ENABLED, ROLE_OVERVIEW_COLOR, overview_color.name() if overview_color else "")
+            item.setData(COL_MOD, ROLE_OVERVIEW_COLOR, overview_color.name() if overview_color else "")
             if brush is not None:
                 for col in range(PATCHER_TREE_COLUMN_COUNT):
                     item.setBackground(col, brush)
@@ -1742,16 +1675,16 @@ class Kotor2PatcherTab(QWidget):
         for i in range(self._tree.topLevelItemCount()):
             item = self._tree.topLevelItem(i)
             payload["patches"].append({
-                "enabled": item.checkState(COL_ENABLED) == Qt.CheckState.Checked,
+                "enabled": True,
                 "priority": int(item.text(COL_PRIORITY)) if item.text(COL_PRIORITY).isdigit() else -1,
                 "mod_name": item.text(COL_MOD),
                 "patch_name": item.text(COL_PATCH),
                 "description": item.text(COL_DESCRIPTION),
-                "ini_short_path": item.data(COL_ENABLED, ROLE_INI_PATH) or "",
-                "destination": item.data(COL_ENABLED, ROLE_DESTINATION) or "",
-                "install_paths": item.data(COL_ENABLED, ROLE_INSTALL_PATHS) or "",
-                "files": item.data(COL_ENABLED, ROLE_FILES) or "",
-                "required": item.data(COL_ENABLED, ROLE_REQUIRED) or "",
+                "ini_short_path": item.data(COL_MOD, ROLE_INI_PATH) or "",
+                "destination": item.data(COL_MOD, ROLE_DESTINATION) or "",
+                "install_paths": item.data(COL_MOD, ROLE_INSTALL_PATHS) or "",
+                "files": item.data(COL_MOD, ROLE_FILES) or "",
+                "required": item.data(COL_MOD, ROLE_REQUIRED) or "",
             })
         self._json_path.parent.mkdir(parents=True, exist_ok=True)
         self._json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -1792,30 +1725,7 @@ class Kotor2PatcherTab(QWidget):
 
     def _update_summary(self):
         total = self._tree.topLevelItemCount()
-        enabled = sum(
-            1 for i in range(total) if self._tree.topLevelItem(i).checkState(COL_ENABLED) == Qt.CheckState.Checked
-        )
-        self._summary_label.setText(f"{enabled}/{total} patches enabled")
-
-    def _on_item_changed(self, _item: QTreeWidgetItem, _column: int):
-        self._update_summary()
-        self._pending_checkbox_sync = True
-        self._checkbox_sync_timer.start()
-
-
-    def _flush_item_changes(self):
-        if not self._pending_checkbox_sync:
-            return
-        self._pending_checkbox_sync = False
-        self._write_json()
-        enabled_by_key = {
-            self._entry_key(self._tree.topLevelItem(i)): self._tree.topLevelItem(i).checkState(COL_ENABLED)
-            == Qt.CheckState.Checked
-            for i in range(self._tree.topLevelItemCount())
-        }
-        for entry in self._entries:
-            entry.enabled = enabled_by_key.get(f"{entry.mod_name}::{entry.patch_name}", entry.enabled)
-        self._rebuild_tree_from_entries()
+        self._summary_label.setText(f"{total} active patch packages")
 
 
     def _flush_pending_click(self):
@@ -1827,8 +1737,6 @@ class Kotor2PatcherTab(QWidget):
 
 
     def _on_item_clicked(self, item: QTreeWidgetItem, _column: int):
-        if _column == COL_ENABLED:
-            return
         self._highlight_mo2_mod(item.text(COL_MOD))
         self._pending_click_entry_key = self._entry_key(item)
         self._click_select_timer.start()

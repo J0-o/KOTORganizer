@@ -16,7 +16,6 @@ logger = logging.getLogger("mobase")
 
 @dataclass
 class PatchEntry:
-    enabled: bool
     priority: int
     mod_name: str
     patch_name: str
@@ -34,8 +33,6 @@ class PatchEntry:
 @dataclass
 class Package:
     path: Path
-    enabled: bool
-    active_mod: bool
     metadata: RecipeMetadata | None = None
 
     @property
@@ -95,54 +92,20 @@ def output_rank(order_index, profile, source, patch, info=None):
     return order_index.get(name, order_index.get(source, -1))
 
 
-def discover_packages(mods_root, profile_order, active_state, enabled_state, profile_path=None):
-    settings = {}
-    if profile_path:
-        path = profile_path / "patchdata_order.json"
-        try:
-            rows = json.loads(path.read_text(encoding="utf-8"))
-            settings = {row["package"]: row["enabled"] for row in rows
-                        if isinstance(row, dict) and isinstance(row.get("package"), str)
-                        and isinstance(row.get("enabled"), bool)}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, TypeError) as exc:
-            logger.warning("Cannot read package order %s: %s", path, exc)
-    result = []
+def discover_packages(mods_root, profile_order, active_state):
+    packages = []
     for name in profile_order:
-        if name.casefold().startswith("[patched]"):
+        if not active_state.get(name) or name.casefold().startswith("[patched]"):
             continue
-        folder = mods_root / name
-        paths = sorted(path for path in folder.glob("*.patchdata") if path.is_file())
-        if not paths:
-            continue
-        active = active_state.get(name, False)
-        for path in paths:
-            default = enabled_state.get((name, path.name), True) if active else True
-            key = f"{name}/{path.name}"
-            package = Package(path, default, active, read_package_metadata(path))
-            package.enabled = settings.get(package.key, settings.get(key, default))
-            result.append(package)
-    return result
-
-
-def save_packages(profile, packages):
-    path = profile / "patchdata_order.json"
-    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=profile, delete=False)
-    temp = Path(stream.name)
-    try:
-        with stream:
-            json.dump([{"package": p.key, "enabled": p.enabled} for p in packages], stream, indent=2)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
-
+        for path in sorted((mods_root / name).glob("*.patchdata")):
+            if path.is_file():
+                packages.append(Package(path, read_package_metadata(path)))
+    return packages
 
 
 def collect_patch_entries(
     mods_root: Path,
     profile_order: list[str],
-    enabled_state: dict[tuple[str, str], bool],
     active_state: dict[str, bool],
     profile_path: Path | None = None,
 ) -> list[PatchEntry]:
@@ -150,11 +113,9 @@ def collect_patch_entries(
         return []
 
     order_index = {name: index for index, name in enumerate(profile_order)}
-    packages = discover_packages(mods_root, profile_order, active_state, enabled_state, profile_path)
+    packages = discover_packages(mods_root, profile_order, active_state)
     entries = []
     for package in packages:
-        if not package.active_mod:
-            continue
         path = package.path
         source = path.parent.name
         try:
@@ -163,7 +124,6 @@ def collect_patch_entries(
             logger.warning("Cannot read patch package %s: %s", path, exc)
             continue
         entries.append(PatchEntry(
-            enabled=package.enabled,
             priority=output_rank(order_index, profile_path or Path("Default"), source, path.name, package.metadata),
             mod_name=source,
             patch_name=path.name,

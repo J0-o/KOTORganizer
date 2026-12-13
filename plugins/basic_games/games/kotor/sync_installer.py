@@ -56,7 +56,7 @@ def install_kson_build(
         [mod for mod in reversed(mods) if str(mod.get("mod_name") or "").strip()],
         preserved_mods,
     )
-    _write_patch_order(profile_path, mods_path, mods, preserved_mods, payload.get("tslpatch_order"), warnings)
+    _write_patch_order(profile_path, mods_path, mods, preserved_mods, warnings)
     _cleanup_old_mods(old_mods_path, warnings)
     return SyncInstallResult(mod_count=total, warnings=warnings)
 
@@ -76,7 +76,6 @@ def _write_patch_order(
     mods_path: Path,
     mods: list[dict],
     preserved_mods: list[str],
-    patch_order: object,
     warnings: list[str],
 ) -> None:
     try:
@@ -88,25 +87,10 @@ def _write_patch_order(
             for mod in mods
             if str(mod.get("mod_name") or "").strip()
         })
-        entries = collect_patch_entries(mods_path, profile_order, _patch_order_enabled_state(patch_order), active_state, profile_path)
+        entries = collect_patch_entries(mods_path, profile_order, active_state, profile_path)
         _write_patch_order_entries(profile_path / "tslpatch_order.json", entries)
     except Exception as exc:
         warnings.append(f"failed to write tslpatch_order.json: {exc}")
-
-
-def _patch_order_enabled_state(patch_order: object) -> dict[tuple[str, str], bool]:
-    rows = patch_order.get("patches", []) if isinstance(patch_order, dict) else patch_order
-    if not isinstance(rows, list):
-        return {}
-    enabled_state: dict[tuple[str, str], bool] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        mod_name = str(row.get("mod_name") or "").strip()
-        patch_name = str(row.get("patch_name") or "").strip()
-        if mod_name and patch_name:
-            enabled_state[(mod_name, patch_name)] = _truthy(row.get("enabled", False))
-    return enabled_state
 
 
 def _truthy(value) -> bool:
@@ -121,7 +105,7 @@ def _write_patch_order_entries(path: Path, entries: list[PatchEntry]) -> None:
     payload = {"patches": []}
     for entry in entries:
         payload["patches"].append({
-            "enabled": entry.enabled,
+            "enabled": True,
             "priority": entry.priority,
             "mod_name": entry.mod_name,
             "patch_name": entry.patch_name,

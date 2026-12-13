@@ -5,11 +5,11 @@ from zipfile import BadZipFile, ZipFile
 import mobase
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QMessageBox,
+    QAbstractItemView, QHBoxLayout, QLabel,
     QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from patcher_entries import discover_packages, output_name, save_packages
+from patcher_entries import discover_packages
 from patch_targets import patch_changes
 
 
@@ -17,9 +17,6 @@ class PatchDataTab(QWidget):
     def __init__(self, parent, organizer, patcher):
         super().__init__(parent)
         self.organizer = organizer
-        self.patcher = patcher
-        self.profile = None
-        self.all_packages = []
         self.packages = []
         self.file_edits = []
         self.tree = QTreeWidget()
@@ -42,7 +39,6 @@ class PatchDataTab(QWidget):
         layout.addWidget(self.summary)
         layout.addWidget(self.tree)
         self.tree.itemExpanded.connect(self.expand_targets)
-        self.tree.itemChanged.connect(self.toggle)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.refresh)
@@ -64,13 +60,10 @@ class PatchDataTab(QWidget):
     def refresh(self):
         current = self.package_item()
         key = current.data(0, Qt.ItemDataRole.UserRole) if current else None
-        self.profile = Path(self.organizer.profilePath())
         mods = self.organizer.modList()
         order = list(mods.allModsByProfilePriority())
         active = {name: bool(mods.state(name) & mobase.ModState.ACTIVE) for name in order}
-        self.all_packages = discover_packages(Path(self.organizer.modsPath()), order, active,
-                                              self.patcher._load_enabled_state(self.profile), self.profile)
-        self.packages = [package for package in self.all_packages if package.active_mod]
+        self.packages = discover_packages(Path(self.organizer.modsPath()), order, active)
         self.draw(key)
 
     def draw(self, key):
@@ -87,8 +80,6 @@ class PatchDataTab(QWidget):
                 item.setToolTip(1, package.option_name or package.path.name)
                 item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
                 item.setData(0, Qt.ItemDataRole.UserRole, package.key)
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(0, Qt.CheckState.Checked if package.enabled else Qt.CheckState.Unchecked)
                 self.tree.addTopLevelItem(item)
                 if package.key in expanded:
                     self.expand_targets(item)
@@ -164,30 +155,3 @@ class PatchDataTab(QWidget):
             return data.decode("utf-8-sig")
         except UnicodeDecodeError:
             return data.decode("cp1252", errors="replace")
-
-    def generated_name(self, package):
-        return output_name(self.profile, package.path.parent.name, package.path.name,
-                           package.metadata.short_choice if package.metadata else None)
-
-    def toggle(self, item, column):
-        if column == 0 and item.parent() is None:
-            package = self.packages[self.tree.indexOfTopLevelItem(item)]
-            package.enabled = item.checkState(0) == Qt.CheckState.Checked
-            if self.persist() and not package.enabled:
-                mods = self.organizer.modList()
-                name = self.generated_name(package)
-                if self.patcher._owns_package_output(package) and mods.state(name) & mobase.ModState.ACTIVE:
-                    mods.setActive(name, False)
-
-    def persist(self):
-        if self.profile != Path(self.organizer.profilePath()):
-            self.schedule()
-            return False
-        try:
-            save_packages(self.profile, self.all_packages)
-        except OSError as error:
-            QMessageBox.warning(self, "Patch Data", str(error))
-            self.schedule()
-            return False
-        self.patcher.schedule_refresh()
-        return True
