@@ -1221,7 +1221,7 @@ class Kotor2PatcherTab(QWidget):
             self._entries = self._collect_patch_entries(require_single=True)
         except ValueError as error:
             self._set_status_text(str(error))
-            return
+            return str(error)
         self._rebuild_tree_from_entries()
         enabled_entries = sorted(self._entries, key=lambda entry: entry.priority)
 
@@ -1232,7 +1232,7 @@ class Kotor2PatcherTab(QWidget):
 
         if not exe_path.exists():
             self._set_status_text(f"HoloPatcher not found:\n{exe_path}")
-            return
+            return f"HoloPatcher not found: {exe_path}"
 
         self._stop_patcher_requested = False
         self._building = True
@@ -1399,11 +1399,13 @@ class Kotor2PatcherTab(QWidget):
                     f"[KOTOR2 Patcher] Run stopped manually: {failures} failure(s), "
                     f"{error_count} error(s), {warning_count} warning(s)."
                 )
+                return "Patching stopped"
             elif failures:
                 logger.warning(
                     f"[KOTOR2 Patcher] Run finished with {failures} failure(s), "
                     f"{error_count} error(s), and {warning_count} warning(s)."
                 )
+                return f"Patching finished with {failures} failure(s)"
             else:
                 logger.info(
                     f"[KOTOR2 Patcher] Run succeeded: {len(enabled_entries)} patch(es), "
@@ -1412,6 +1414,7 @@ class Kotor2PatcherTab(QWidget):
         except Exception as exc:
             logger.exception("Patch build failed")
             self._append_status_text(f"Patch build failed: {exc}")
+            return f"Patch build failed: {exc}"
         finally:
             self._building = False
             self._set_runner_busy(False)
@@ -1626,20 +1629,20 @@ class Kotor2PatcherTab(QWidget):
             raise RuntimeError("A patch build is already running.")
         runner = self._get_runner_dialog()
         parent, flags, size = runner.parentWidget(), runner.windowFlags(), runner.size()
-        max_height = runner.maximumHeight()
         runner.setParent(progress_window, Qt.WindowType.Widget)
-        runner.setMaximumHeight(150)
         runner._run_patcher_btn.hide()
-        progress_window.layout().addWidget(runner)
+        progress_window.content.insertWidget(0, runner, 2)
+        if progress_window.slides:
+            screen_width = progress_window.screen().availableGeometry().width()
+            progress_window.resize(max(progress_window.width(), min(1180, screen_width - 32)), progress_window.height())
         runner.show()
         try:
             self._refresh_now()
-            self._run_patcher()
+            return self._run_patcher()
         finally:
             runner.hide()
-            progress_window.layout().removeWidget(runner)
+            progress_window.content.removeWidget(runner)
             runner.setParent(parent, flags)
-            runner.setMaximumHeight(max_height)
             runner.resize(size)
             runner._run_patcher_btn.show()
 

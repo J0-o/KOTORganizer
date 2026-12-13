@@ -1428,8 +1428,8 @@ class Kotor2SyncTab(QWidget):
         QTimer.singleShot(750, lambda: self._run_post_sync_steps(result.pending_categories))
 
     def _fail_sync(self, message: str):
-        self._progress_window.finish()
         stopped = "stopped" in message.lower()
+        self._progress_window.finish("Sync stopped" if stopped else f"Sync failed: {message}")
         self._details.setPlainText(message if stopped else f"Sync failed:\n{message}")
         self._summary_label.setText("Sync stopped" if stopped else "Sync failed")
         _log_warning(f"Sync {'stopped' if stopped else 'failed'}: {message}")
@@ -1473,7 +1473,7 @@ class Kotor2SyncTab(QWidget):
         patcher_tab = getattr(self._game, "_patcher_tab", None)
         run_after_sync = getattr(patcher_tab, "run_after_sync", None)
         if not callable(run_after_sync):
-            self._progress_window.finish()
+            self._progress_window.finish("Sync complete — patcher unavailable")
             _log_warning("Patcher tab is not available after sync.")
             self._sync_busy = False
             self._update_sync_button_state()
@@ -1485,16 +1485,17 @@ class Kotor2SyncTab(QWidget):
         self._details.appendPlainText("\nRunning patcher...")
         try:
             self._progress_window.stop.hide()
-            run_after_sync(self._progress_window)
-            self._details.appendPlainText("Patcher finished.")
+            patch_message = run_after_sync(self._progress_window)
+            self._details.appendPlainText(patch_message or "Patcher finished.")
             self._progress_window.status.setText("Resolving texture conflicts…")
             self._run_texture_auto_fix_after_sync()
-            self._summary_label.setText("Sync, patcher, and texture autofix complete")
+            self._summary_label.setText(patch_message or "Sync, patcher, and texture autofix complete")
+            self._progress_window.finish(patch_message or "Sync Complete")
         except Exception as exc:
             self._summary_label.setText("Sync complete; post-sync step failed")
             self._details.appendPlainText(f"Post-sync step failed:\n{exc}")
             _log_warning(f"Post-sync step failed: {exc}")
-        self._progress_window.finish()
+            self._progress_window.finish(f"Post-sync step failed: {exc}")
         self._sync_busy = False
         self._update_sync_button_state()
         self._refresh_related_tabs()

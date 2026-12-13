@@ -76,16 +76,15 @@ class SyncProgressDialog(QDialog):
         layout = QVBoxLayout(self)
         self.view = SlideView(self)
         self.view.setMinimumHeight(180)
-        layout.addWidget(self.view, 1)
+        self.content = QHBoxLayout()
+        layout.addLayout(self.content, 1)
         self.view.hide()
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setFixedHeight(self.status.fontMetrics().height() + self.status.fontMetrics().lineSpacing())
         layout.addWidget(self.status)
         controls = QHBoxLayout()
-        self.navigation = QWidget()
-        arrows = QHBoxLayout(self.navigation)
-        arrows.setContentsMargins(0, 0, 0, 0)
+        self.arrows = []
         for label, arrow, step in (("Previous slide", Qt.ArrowType.LeftArrow, -1),
                                    ("Next slide", Qt.ArrowType.RightArrow, 1)):
             button = QToolButton()
@@ -93,22 +92,30 @@ class SyncProgressDialog(QDialog):
             button.setAccessibleName(label)
             button.setToolTip(label)
             button.clicked.connect(lambda checked=False, step=step: self.advance(step))
-            arrows.addWidget(button)
-        controls.addWidget(self.navigation)
-        self.navigation.hide()
+            self.content.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+            button.hide()
+            self.arrows.append(button)
+        self.content.insertWidget(1, self.view, 3)
         self.progress = QProgressBar()
         controls.addWidget(self.progress, 1)
         self.stop = QPushButton("Stop")
         self.stop.clicked.connect(stop)
         controls.addWidget(self.stop)
+        self.close_button = QPushButton("Close")
+        self.close_button.clicked.connect(self.close)
+        controls.addWidget(self.close_button)
+        self.close_button.hide()
         layout.addLayout(controls)
         self.slides = []
         self.index = -1
         self.timer = QTimer(self)
         self.timer.setInterval(5000)
         self.timer.timeout.connect(self.advance)
+        self.finished.connect(self._release_completed_slides)
 
     def start(self):
+        self.set_slides([])
+        self.close_button.hide()
         self.stop.setEnabled(True)
         self.stop.show()
         self.progress.setRange(0, 0)
@@ -135,20 +142,28 @@ class SyncProgressDialog(QDialog):
             if image.loadFromData(data):
                 self.view.set_slide(image, caption, author, url)
                 multiple = len(self.slides) > 1
-                self.navigation.setVisible(multiple)
+                for arrow in self.arrows:
+                    arrow.setVisible(multiple)
                 if multiple:
                     self.timer.start()
                 return
             self.slides.pop(self.index)
             if step > 0:
                 self.index -= 1
-        self.navigation.hide()
+        for arrow in self.arrows:
+            arrow.hide()
         self.view.hide()
 
-    def finish(self):
-        self.timer.stop()
-        self.navigation.hide()
-        self.slides = []
-        self.view.image = QPixmap()
-        self.view.hide()
-        self.hide()
+    def finish(self, message="Sync Complete"):
+        self.status.setText(message)
+        self.stop.hide()
+        self.close_button.show()
+        if self.progress.maximum() == 0:
+            self.progress.setRange(0, 1)
+        if not self.isVisible():
+            self._release_completed_slides()
+
+    def _release_completed_slides(self):
+        if not self.close_button.isHidden():
+            self.set_slides([])
+            self.view.image = QPixmap()
