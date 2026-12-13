@@ -9,13 +9,14 @@ import mobase
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabel,
                              QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QTreeWidget,
-                             QTreeWidgetItem, QVBoxLayout)
+                             QSplitter, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 _shared = Path(__file__).resolve().parent / "basic_games" / "games" / "kotor"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 from moddatachecker import KotorModDataCheckerBase
 from patch_targets import recipe_targets
+from rtf_reader import rtf_to_text
 from repacker import add_only_conflicts, package_names, read_ini, recipe_metadata, recipe_options, relative_name, split_recipe
 
 
@@ -48,7 +49,7 @@ def choice_details(folder, option, inis, loose):
     return "\n".join(lines).strip()
 
 
-def option_dialog(parent, choices, inis, loose):
+def option_dialog(parent, choices, inis, loose, readme_for):
     dialog = QDialog(parent)
     dialog.setWindowTitle("Repack for MO2")
     layout = QVBoxLayout(dialog)
@@ -58,14 +59,25 @@ def option_dialog(parent, choices, inis, loose):
                      "Select one part to install. Install the archive again to choose another part.")
     message.setWordWrap(True)
     layout.addWidget(message)
+    panes = QSplitter(Qt.Orientation.Horizontal)
+    layout.addWidget(panes, 1)
+    readme = QPlainTextEdit()
+    readme.setReadOnly(True)
+    readme.setPlaceholderText("Select a TSLPatcher part to read its installation notes.")
+    panes.addWidget(readme)
+    right = QWidget()
+    right_layout = QVBoxLayout(right)
+    right_layout.setContentsMargins(0, 0, 0, 0)
+    panes.addWidget(right)
     listing = QListWidget()
     listing.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    layout.addWidget(listing)
+    right_layout.addWidget(listing)
     details = QPlainTextEdit()
     details.setReadOnly(True)
     details.setPlaceholderText("Select a part to preview its contents.")
-    layout.addWidget(details, 2)
-    dialog.resize(760, 550)
+    right_layout.addWidget(details, 2)
+    panes.setSizes([520, 480])
+    dialog.resize(1040, 620)
     for label, _, option in choices:
         item = QListWidgetItem(label, listing)
         if option:
@@ -80,9 +92,14 @@ def option_dialog(parent, choices, inis, loose):
         selected = listing.selectedItems()
         ok.setEnabled(bool(selected))
         if not selected:
+            readme.clear()
             details.clear()
             return
         _, folder, option = choices[listing.row(selected[0])]
+        try:
+            readme.setPlainText(readme_for(folder, option) or "No readme is supplied for this part.")
+        except (ValueError, OSError) as error:
+            readme.setPlainText(f"Readme unavailable: {error}")
         try:
             details.setPlainText(choice_details(folder, option, inis, loose))
         except (KeyError, ValueError, OSError) as error:
@@ -210,7 +227,28 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                         recipes[folder, option.ini, option.label] = recipe_metadata(inis, option, str(name), folder)
                     choices.append((folder + " / " + option.label, folder, option))
             choices.extend((label, label, None) for label in loose)
-            selected = option_dialog(self._parentWidget(), choices, option_inis, loose)
+            readmes = {}
+
+            def readme_for(folder, option):
+                if option is None:
+                    return ""
+                entries = patches[folder]
+                paths = {name.casefold(): name for name in entries}
+                for candidate in (relative_name(option.folder, option.info), option.info):
+                    key = paths.get(candidate.casefold())
+                    if key is None:
+                        continue
+                    if (folder, key) not in readmes:
+                        data = self.extract({key: entries[key]})[key].read_bytes()
+                        try:
+                            text = data.decode("utf-8-sig")
+                        except UnicodeDecodeError:
+                            text = data.decode("cp1252", errors="replace")
+                        readmes[folder, key] = rtf_to_text(text) if text.lstrip().startswith("{\\rtf") else text
+                    return readmes[folder, key]
+                return ""
+
+            selected = option_dialog(self._parentWidget(), choices, option_inis, loose, readme_for)
             if not selected:
                 return mobase.InstallResult.CANCELED
 
