@@ -72,7 +72,7 @@ class SlideView(QWidget):
 class SyncProgressDialog(QDialog):
     def __init__(self, parent, stop):
         super().__init__(parent)
-        self.setWindowTitle("KOTOR Mod Sync")
+        self.setWindowTitle("KOTOR Sync")
         layout = QVBoxLayout(self)
         self.view = SlideView(self)
         self.view.setMinimumHeight(180)
