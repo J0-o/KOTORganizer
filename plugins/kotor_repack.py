@@ -146,7 +146,7 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     for label, _, option in choices:
         item = QListWidgetItem(label, listing)
         if loose_only:
-            item.setCheckState(Qt.CheckState.Checked)
+            item.setCheckState(Qt.CheckState.Checked if len(choices) == 1 else Qt.CheckState.Unchecked)
         if option:
             item.setToolTip(option.description)
             if not option.available:

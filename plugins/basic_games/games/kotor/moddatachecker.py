@@ -302,7 +302,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                         | Qt.ItemFlag.ItemIsSelectable
                         | Qt.ItemFlag.ItemIsEnabled
                     )
-                    item.setCheckState(Qt.CheckState.Checked)
+                    item.setCheckState(Qt.CheckState.Unchecked)
                     location_list.addItem(item)
                 if not loose_labels:
                     location_list.setEnabled(False)
