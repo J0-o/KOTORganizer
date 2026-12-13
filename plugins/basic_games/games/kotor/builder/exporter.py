@@ -162,7 +162,6 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
     if progress:
         progress(current, total, mod.mod_name, "Hashing installed mod folder")
     installed_files = _installed_files(mod.mod_path, progress, current, total, mod.mod_name)
-    used_archive_paths: set[str] = set()
     actions = []
     package = None
     if progress:
@@ -173,16 +172,12 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
         if installed_name.endswith(".patchdata") and "/" not in installed["path"]:
             if same_hash:
                 source = same_hash[0]["path"]
-                used_archive_paths.add(source)
                 package = {"filename": installed["path"], "source": source, "xxh3": installed["xxh3"]}
             else:
                 package = package_recipe(mod.mod_path / installed["path"], archive_files, archive_by_hash)
-                used_archive_paths.update(m["source"] for m in package["members"] if "source" in m)
             continue
         same_name = archive_by_name.get(installed_name, [])
         source = same_hash[0] if same_hash else (same_name[0] if same_name else None)
-        if source:
-            used_archive_paths.add(source["path"])
 
         if source and source["xxh3"] == installed["xxh3"]:
             action = "rename" if Path(source["path"]).name.casefold() != Path(installed["path"]).name.casefold() else "move"
@@ -214,16 +209,6 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
                     "destination": installed["path"],
                     "xxh3": installed["xxh3"],
                     "generated": source is None,
-                }
-            )
-
-    for archive_file in archive_files:
-        if archive_file["path"] not in used_archive_paths:
-            actions.append(
-                {
-                    "action": "delete",
-                    "source": archive_file["path"],
-                    "xxh3": archive_file["xxh3"],
                 }
             )
 
