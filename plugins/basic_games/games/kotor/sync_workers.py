@@ -230,6 +230,7 @@ class _FetchWorker(QObject):
         return timestamp, name
 
 class _SyncWorker(QObject):
+    mods_cleared = pyqtSignal()
     progress = pyqtSignal(int, int, str, str)
     finished = pyqtSignal(object)
     failed = pyqtSignal(str)
@@ -259,6 +260,7 @@ class _SyncWorker(QObject):
                 progress=self.progress.emit,
                 cancelled=lambda: self._cancel_requested,
                 categories_path=self._categories_path,
+                mods_cleared=self.mods_cleared.emit,
             )
             self.finished.emit(result)
         except Exception as exc:

@@ -44,6 +44,7 @@ from sync_workers import (
     _kson_version_text_from_name,
 )
 from ui_theme import (
+    _refresh_mo2_now,
     configure_download_button,
     configure_refresh_button,
     configure_tree_widget,
@@ -1366,6 +1367,7 @@ class Kotor2SyncTab(QWidget):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._update_sync_progress)
+        worker.mods_cleared.connect(self._refresh_cleared_mods, Qt.ConnectionType.BlockingQueuedConnection)
         worker.finished.connect(self._finish_sync)
         worker.failed.connect(self._fail_sync)
         worker.finished.connect(thread.quit)
@@ -1382,6 +1384,11 @@ class Kotor2SyncTab(QWidget):
         self._details.setPlainText("Starting sync...")
         _log_info("Sync started.")
         thread.start()
+
+    def _refresh_cleared_mods(self):
+        self._sync_progress_lines.append("Moved existing mods aside. Installing the build.")
+        self._details.setPlainText("\n".join(self._sync_progress_lines))
+        _refresh_mo2_now(self._organizer, self)
 
     def _update_sync_progress(self, current: int, total: int, mod_name: str, status: str):
         self._summary_label.setText(f"Syncing {current}/{total}: {mod_name}")
