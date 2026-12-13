@@ -204,6 +204,9 @@ class Kotor2TextureTab(QWidget):
 
     def refresh(self):
         self.schedule_refresh(immediate=True)
+        patcher = getattr(self._game, "_patcher_tab", None)
+        if patcher is not None:
+            patcher.mod_indicators.refresh()
 
 
     def major_error_count(self) -> int:

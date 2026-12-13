@@ -117,6 +117,7 @@ class _ModListContainsFileDelegate(QStyledItemDelegate):
         self.indicators = {}
         self.icons = {
             "package": parent.style().standardIcon(QStyle.StandardPixmap.SP_FileIcon),
+            "texture": parent.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning),
         }
 
 
