@@ -2,8 +2,8 @@ import winreg
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QDir, QTimer
-from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget
+from PyQt6.QtCore import QCoreApplication, QDir, Qt, QTimer
+from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 
 from info_tab import KotorInfoTab
 from moddatachecker import KotorModDataCheckerBase
@@ -238,6 +238,17 @@ class KotorGameMixin:
     def _init_custom_tabs_common(self, main_window: QMainWindow):
         if self._organizer.managedGame() != self:
             return
+
+        if not self._organizer.persistent(self.name(), "notesColumnInitialized", False):
+            mod_list = main_window.findChild(QTreeView, "modList")
+            if mod_list is not None and mod_list.model() is not None:
+                model = mod_list.model()
+                notes_label = QCoreApplication.translate("ModList", "Notes")
+                for column in range(model.columnCount()):
+                    if model.headerData(column, Qt.Orientation.Horizontal) == notes_label:
+                        mod_list.showColumn(column)
+                        self._organizer.setPersistent(self.name(), "notesColumnInitialized", True)
+                        break
 
         tab_widget: QTabWidget | None = main_window.findChild(QTabWidget, "tabWidget")
         if not tab_widget:
