@@ -5,7 +5,10 @@ from repacker import parse_recipe_text
 
 def patch_changes(text):
     """Yield each destination, its action, and lazily resolved in-file edits."""
-    sections, indexes, lines = parse_recipe_text(text)
+    yield from recipe_targets(*parse_recipe_text(text))
+
+
+def recipe_targets(sections, indexes, lines):
     actions = {"2dalist": "Edit table", "gfflist": "Edit fields", "ssflist": "Edit soundset",
                "compilelist": "Compile script", "hacklist": "Patch compiled script"}
 
@@ -83,7 +86,7 @@ def patch_changes(text):
         if kind == "installlist":
             for group, folder in instructions:
                 for key, filename in sections[group].items():
-                    if key.startswith(("file", "replace")):
+                    if key.startswith(("file", "replace", "install_folder")):
                         options = sections.get(filename.casefold(), {})
                         replace = options.get("!replacefile", "1" if key.startswith("replace") else "0")
                         yield destination(folder, filename, options), "Replace or add" if replace == "1" else "Add if missing", ()

@@ -3,19 +3,20 @@ import logging
 import shutil
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import mobase
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabel,
-                             QListWidget, QListWidgetItem, QMessageBox, QTreeWidget,
+                             QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout)
 
 _shared = Path(__file__).resolve().parent / "basic_games" / "games" / "kotor"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
 from moddatachecker import KotorModDataCheckerBase
-from repacker import add_only_conflicts, package_names, recipe_metadata, recipe_options, relative_name, split_recipe
+from patch_targets import recipe_targets
+from repacker import add_only_conflicts, package_names, read_ini, recipe_metadata, recipe_options, relative_name, split_recipe
 
 
 def archive_files(tree, prefix=""):
@@ -27,17 +28,44 @@ def archive_files(tree, prefix=""):
             yield from archive_files(entry, key)
 
 
-def option_dialog(parent, choices):
+def choice_details(folder, option, inis, loose):
+    if option is None:
+        return "\n".join(["Loose files", *sorted(loose[folder], key=str.casefold)])
+    lines = [option.description, f"TSLPatcher recipe: {folder}/{option.ini}"]
+    if not option.available:
+        return "\n".join(filter(None, [*lines, "This recipe is missing from the archive."]))
+    sections, indexes, source_lines, _ = read_ini(inis[folder][option.ini])
+    loose_files, edits = [], []
+    for parts, action, _ in recipe_targets(sections, indexes, source_lines):
+        target = "/".join(parts)
+        is_copy = action in {"Replace or add", "Add if missing"}
+        in_module = PureWindowsPath(*parts[:-1]).suffix.lower() in {".mod", ".rim", ".erf", ".sav"}
+        group = loose_files if is_copy and not in_module else edits
+        group.append(f"{target}  ({action})")
+    for title, rows in [("Loose files", loose_files), (".patchdata instructions", edits)]:
+        if rows:
+            lines.extend(["", title, *rows])
+    return "\n".join(lines).strip()
+
+
+def option_dialog(parent, choices, inis, loose):
     dialog = QDialog(parent)
     dialog.setWindowTitle("Repack for MO2")
     layout = QVBoxLayout(dialog)
-    message = QLabel("Select one part for this installation. Install the archive again to choose another part. "
-                     "MO2 priority decides which loose file wins, including add-only files.")
+    message = QLabel("This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
+                     "so mod priority controls conflicts. Edits that need the patcher are saved in a "
+                     ".patchdata package for the Patch Data tab.\n\n"
+                     "Select one part to install. Install the archive again to choose another part.")
     message.setWordWrap(True)
     layout.addWidget(message)
     listing = QListWidget()
     listing.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     layout.addWidget(listing)
+    details = QPlainTextEdit()
+    details.setReadOnly(True)
+    details.setPlaceholderText("Select a part to preview its contents.")
+    layout.addWidget(details, 2)
+    dialog.resize(760, 550)
     for label, _, option in choices:
         item = QListWidgetItem(label, listing)
         if option:
@@ -49,7 +77,16 @@ def option_dialog(parent, choices):
     ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
 
     def update_selection():
-        ok.setEnabled(bool(listing.selectedItems()))
+        selected = listing.selectedItems()
+        ok.setEnabled(bool(selected))
+        if not selected:
+            details.clear()
+            return
+        _, folder, option = choices[listing.row(selected[0])]
+        try:
+            details.setPlainText(choice_details(folder, option, inis, loose))
+        except (KeyError, ValueError, OSError) as error:
+            details.setPlainText(f"Preview unavailable: {error}")
 
     listing.itemSelectionChanged.connect(update_selection)
     if len(choices) == 1 and listing.item(0).flags() & Qt.ItemFlag.ItemIsEnabled:
@@ -160,24 +197,20 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
         if not checker._find_dirs_named(tree, "tslpatchdata"):
             output = checker.fix_sources(tree, self._manager().extractFile)
             return output if output is not None else mobase.InstallResult.CANCELED
-        buttons = QMessageBox.StandardButton
-        answer = QMessageBox.question(self._parentWidget(), "TSLPatcher archive",
-                                      "Repack this archive into MO2 loose files and a .patchdata package when needed?",
-                                      buttons.Yes | buttons.Cancel, buttons.Yes)
-        if answer != buttons.Yes:
-            return mobase.InstallResult.CANCELED
         try:
             patches, loose = source_groups(tree, KotorModDataCheckerBase())
             choices = []
             recipes = {}
+            option_inis = {}
             for folder, entries in patches.items():
                 inis = self.extract({k: v for k, v in entries.items() if k.lower().endswith(".ini")})
+                option_inis[folder] = inis
                 for option in recipe_options(inis):
                     if option.available:
                         recipes[folder, option.ini, option.label] = recipe_metadata(inis, option, str(name), folder)
                     choices.append((folder + " / " + option.label, folder, option))
             choices.extend((label, label, None) for label in loose)
-            selected = option_dialog(self._parentWidget(), choices)
+            selected = option_dialog(self._parentWidget(), choices, option_inis, loose)
             if not selected:
                 return mobase.InstallResult.CANCELED
 
