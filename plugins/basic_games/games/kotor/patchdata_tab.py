@@ -20,7 +20,7 @@ class PatchDataTab(QWidget):
         self.packages = []
         self.file_edits = []
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Mod", "Option", "Status / change"])
+        self.tree.setHeaderLabels(["Mod", "Option"])
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.header().setStretchLastSection(True)
         self.tree.setColumnWidth(0, 325)
@@ -75,7 +75,7 @@ class PatchDataTab(QWidget):
             self.tree.clear()
             selected = None
             for package in self.packages:
-                item = QTreeWidgetItem([package.path.parent.name, package.option_name, "Ready"])
+                item = QTreeWidgetItem([package.path.parent.name, package.option_name])
                 item.setToolTip(0, package.path.name)
                 item.setToolTip(1, package.option_name or package.path.name)
                 item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
@@ -119,9 +119,9 @@ class PatchDataTab(QWidget):
                         nodes[path] = QTreeWidgetItem(parent, [label])
                     parent = nodes[path]
                 if parts:
-                    actions = parent.text(2).split(", ") if parent.text(2) else []
+                    actions = parent.toolTip(0).splitlines()
                     if action not in actions:
-                        parent.setText(2, ", ".join([*actions, action]))
+                        parent.setToolTip(0, "\n".join([*actions, action]))
                     if edits:
                         index = parent.data(0, Qt.ItemDataRole.UserRole)
                         if index is None:
@@ -133,10 +133,11 @@ class PatchDataTab(QWidget):
             if not item.childCount():
                 QTreeWidgetItem(item, ["No file changes declared"])
         except (OSError, BadZipFile, KeyError, RuntimeError, ValueError, IniError) as error:
-            QTreeWidgetItem(item, ["Cannot read patch targets", "", str(error)])
+            QTreeWidgetItem(item, [f"Cannot read patch targets: {error}"])
 
     def expand_file(self, item, groups):
         nodes = {(): item}
+        written = set()
         for edits in groups:
             for path, value in edits:
                 parent = item
@@ -145,8 +146,9 @@ class PatchDataTab(QWidget):
                     if prefix not in nodes:
                         nodes[prefix] = QTreeWidgetItem(parent, [label])
                     parent = nodes[prefix]
-                previous = parent.text(2)
-                parent.setText(2, f"{previous} → {value}" if previous else value)
+                separator = " → " if path in written else " = "
+                parent.setText(0, f"{parent.text(0)}{separator}{value}")
+                written.add(path)
         item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless)
 
     @staticmethod
