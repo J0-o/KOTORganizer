@@ -1,3 +1,7 @@
+import hashlib
+import json
+import re
+import tempfile
 import configparser
 import logging
 from dataclasses import dataclass
@@ -184,3 +188,35 @@ def _find_ini_path(patch_dir: Path, final_path: Path, ini_name: str) -> Path | N
         ]
     )
     return next((candidate for candidate in ini_candidates if candidate.exists()), None)
+
+
+LEGACY_OUTPUT_MARKER = ".kotorganizer-output.json"
+
+
+def is_output_marker(name):
+    return name == LEGACY_OUTPUT_MARKER or bool(
+        re.fullmatch(r"\.kotorganizer-output-[0-9a-f]{32}\.json\.mohidden", name)
+    )
+
+
+def _marker_path(output):
+    key = hashlib.sha256(output.name.casefold().encode("utf-8")).hexdigest()[:32]
+    return output / f".kotorganizer-output-{key}.json.mohidden"
+
+
+def existing_output_marker(output):
+    marker = _marker_path(output)
+    return marker if marker.is_file() else output / LEGACY_OUTPUT_MARKER
+
+
+def write_output_marker(output, metadata):
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output, delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(metadata, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+        temp.replace(_marker_path(output))
+        (output / LEGACY_OUTPUT_MARKER).unlink(missing_ok=True)
+    finally:
+        temp.unlink(missing_ok=True)
