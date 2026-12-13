@@ -31,7 +31,7 @@ class PatchDataTab(QWidget):
         clean = QPushButton("Clean Up")
         clean.setToolTip("Remove all [PATCHED] mod folders from this MO2 instance.")
         clean.clicked.connect(self.clean_up)
-        runner = QPushButton("Open Patcher")
+        runner = QPushButton("Open HoloPatcher")
         runner.clicked.connect(patcher._open_runner_dialog)
         refresh.clicked.connect(self.refresh)
         toolbar = QHBoxLayout()

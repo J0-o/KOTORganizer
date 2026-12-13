@@ -42,7 +42,7 @@ An Auto Fix button is included to resolve supported texture conflicts based on t
 
 Open **Patch Data** to inspect the files and fields each enabled mod patches. Use the MO2 mod list to enable or disable a source mod. Run the patcher to create a profile-specific `[PATCHED] Mod Name (Profile)` output below each source. Move these outputs in MO2's left panel to control their priority against loose mods, then rebuild. The Patch Data tab lists packages in source mod priority order. Packages in the same mod appear in filename order.
 
-Choose **Open Patcher** in **Patch Data**, then **Start** to run all .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
+Choose **Open HoloPatcher** in **Patch Data**, then **Start** to run all .patchdata packages from enabled mods. Reinstall older TSLPatcher archives through the repacker to include them in a build.
 
 The prefix `[PATCHED]` is reserved across the MO2 instance. At the start of a patch run, the runner removes every prefixed mod folder outside the current build, including outputs from other profiles. It clears and rebuilds current outputs in their existing priority slots. Each patch prepares its targets in a shared working folder from the loose files and successful patch outputs below its priority. Only created or changed files enter its generated mod. A later loose replacement can win through normal MO2 priority. Rebuild after changing the order or inputs. A failed or stopped patch leaves later outputs disabled.
 
