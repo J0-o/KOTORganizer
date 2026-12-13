@@ -957,26 +957,11 @@ class Kotor2PatcherTab(QWidget):
                 raise ValueError(f"Two enabled recipes use the same output: {name}")
             outputs[path] = entry
 
-        # Keep current outputs in their MO2 slots. Remove every other reserved folder,
-        # including older names and folders with missing or unreadable metadata.
-        folders = [p for p in root.iterdir() if p.name.casefold().startswith("[patched]") and p.is_dir()]
-        if any(folder.resolve() != folder for folder in folders):
-            raise RuntimeError("Cannot clean linked [PATCHED] folders in the mods directory.")
-        obsolete = [folder for folder in folders if folder not in outputs]
-        if obsolete:
-            # removeMod renumbers MO2's live mods before the profile writer catches up.
-            # Change the directories as a batch while the profile still has valid indices.
-            try:
-                for folder in obsolete:
-                    self._remove_tree(folder)
-            finally:
-                self._organizer.refresh()
-            self._append_status_text("\n".join(f"Removed {folder.name}" for folder in obsolete))
-        elif any(mods.getMod(folder.name) is None for folder in folders):
+        self._remove_obsolete_outputs(root, outputs)
+        folders = [path for path in outputs if path.is_dir()]
+        if any(mods.getMod(folder.name) is None for folder in folders):
             self._organizer.refresh()
         for folder in folders:
-            if folder not in outputs:
-                continue
             mod = mods.getMod(folder.name)
             if mod is None or Path(mod.absolutePath()).resolve() != folder:
                 raise RuntimeError(f"Could not identify generated mod {folder.name}")
@@ -1033,6 +1018,26 @@ class Kotor2PatcherTab(QWidget):
                 raise RuntimeError(f"Could not position {path.name} after {anchor}")
             write_output_marker(path, dict(owner, positioned=True))
         return outputs
+
+    def clean_up_outputs(self):
+        if self._building:
+            raise RuntimeError("Wait for the patch build to finish before cleaning up.")
+        return self._remove_obsolete_outputs(Path(self._organizer.modsPath()).resolve(), ())
+
+    def _remove_obsolete_outputs(self, root, keep):
+        folders = [p for p in root.iterdir() if p.name.casefold().startswith("[patched]") and p.is_dir()]
+        if any(folder.resolve() != folder for folder in folders):
+            raise RuntimeError("Cannot clean linked [PATCHED] folders in the mods directory.")
+        obsolete = [folder for folder in folders if folder not in keep]
+        if obsolete:
+            # Batch directory changes before refreshing MO2 so profile indices stay valid.
+            try:
+                for folder in obsolete:
+                    self._remove_tree(folder)
+            finally:
+                self._organizer.refresh()
+            self._append_status_text("\n".join(f"Removed {folder.name}" for folder in obsolete))
+        return len(obsolete)
 
 
     def _test_entry_target_dir(self, entry: _PatcherEntry) -> Path:

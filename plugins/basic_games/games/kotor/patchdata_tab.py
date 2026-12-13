@@ -5,7 +5,7 @@ from zipfile import BadZipFile, ZipFile
 import mobase
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel,
+    QAbstractItemView, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -28,11 +28,15 @@ class PatchDataTab(QWidget):
         self.tree.setColumnWidth(1, 180)
         self.empty_notice = QLabel("No enabled mods contain .patchdata packages.")
         refresh = QPushButton("Refresh")
+        clean = QPushButton("Clean Up")
+        clean.setToolTip("Remove all [PATCHED] mod folders from this MO2 instance.")
+        clean.clicked.connect(self.clean_up)
         runner = QPushButton("Open Patcher")
         runner.clicked.connect(patcher._open_runner_dialog)
         refresh.clicked.connect(self.refresh)
         toolbar = QHBoxLayout()
         toolbar.addWidget(refresh)
+        toolbar.addWidget(clean)
         toolbar.addStretch()
         toolbar.addWidget(runner)
         layout = QVBoxLayout(self)
@@ -50,6 +54,20 @@ class PatchDataTab(QWidget):
         mods.onModMoved(lambda *_: self.schedule())
         mods.onModRemoved(lambda *_: self.schedule())
         mods.onModStateChanged(lambda *_: self.schedule())
+
+    def clean_up(self):
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(self, "Clean Up", "Remove all [PATCHED] mod folders for all profiles "
+                                "in this MO2 instance, including their logs and custom priority positions?",
+                                buttons.Yes | buttons.Cancel, buttons.Cancel) != buttons.Yes:
+            return
+        try:
+            removed = self.patcher.clean_up_outputs()
+        except (OSError, RuntimeError) as error:
+            QMessageBox.warning(self, "Clean Up", str(error))
+            return
+        self.refresh()
+        QMessageBox.information(self, "Clean Up", f"Removed {removed} generated mod folders.")
 
     def schedule(self):
         if self.isVisible():
