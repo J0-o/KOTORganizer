@@ -1484,7 +1484,8 @@ class Kotor2SyncTab(QWidget):
         self._progress_window.status.setText("Running patcher…")
         self._details.appendPlainText("\nRunning patcher...")
         try:
-            run_after_sync()
+            self._progress_window.stop.hide()
+            run_after_sync(self._progress_window)
             self._details.appendPlainText("Patcher finished.")
             self._progress_window.status.setText("Resolving texture conflicts…")
             self._run_texture_auto_fix_after_sync()

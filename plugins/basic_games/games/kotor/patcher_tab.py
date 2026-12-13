@@ -793,11 +793,20 @@ class Kotor2PatcherTab(QWidget):
             self._runner_dialog.set_busy_status(status)
 
 
-    def _open_runner_dialog(self):
+    def _get_runner_dialog(self):
         if self._runner_dialog is None:
             self._runner_dialog = _PatcherRunnerDialog(self, self)
             if self._runner_log_text:
                 self._runner_dialog.set_log_text(self._runner_log_text)
+        return self._runner_dialog
+
+
+    def _open_runner_dialog(self):
+        runner = self._get_runner_dialog()
+        if not runner.isWindow():
+            runner.window().showNormal()
+            runner.window().raise_()
+            return
         self._runner_dialog.show()
         self._runner_dialog.raise_()
         self._runner_dialog.activateWindow()
@@ -1612,15 +1621,27 @@ class Kotor2PatcherTab(QWidget):
         self.schedule_refresh(immediate=True)
 
 
-    def run_after_sync(self):
-        self._open_runner_dialog()
-        self._refresh_pending = False
-        self._last_profile_order = tuple(self._profile_mod_order())
-        self._entries = self._collect_patch_entries()
-        self._rebuild_tree_from_entries()
-        self._update_summary()
-        self._write_json()
-        self._run_patcher()
+    def run_after_sync(self, progress_window):
+        if self._building:
+            raise RuntimeError("A patch build is already running.")
+        runner = self._get_runner_dialog()
+        parent, flags, size = runner.parentWidget(), runner.windowFlags(), runner.size()
+        max_height = runner.maximumHeight()
+        runner.setParent(progress_window, Qt.WindowType.Widget)
+        runner.setMaximumHeight(150)
+        runner._run_patcher_btn.hide()
+        progress_window.layout().addWidget(runner)
+        runner.show()
+        try:
+            self._refresh_now()
+            self._run_patcher()
+        finally:
+            runner.hide()
+            progress_window.layout().removeWidget(runner)
+            runner.setParent(parent, flags)
+            runner.setMaximumHeight(max_height)
+            runner.resize(size)
+            runner._run_patcher_btn.show()
 
 
     def _refresh_now(self):
