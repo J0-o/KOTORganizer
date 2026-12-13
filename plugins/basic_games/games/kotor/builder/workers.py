@@ -33,12 +33,14 @@ class _BuildWorker(QObject):
     failed = pyqtSignal(str)
 
 
-    def __init__(self, game_name: str, output_path: Path, mods: list[BuildInputMod], tslpatch_order_path: Path):
+    def __init__(self, game_name: str, output_path: Path, mods: list[BuildInputMod], tslpatch_order_path: Path,
+                 categories_path: Path):
         super().__init__()
         self._game_name = game_name
         self._output_path = output_path
         self._mods = mods
         self._tslpatch_order_path = tslpatch_order_path
+        self._categories_path = categories_path
 
 
     def run(self):
@@ -49,6 +51,7 @@ class _BuildWorker(QObject):
                     self._output_path,
                     self._mods,
                     tslpatch_order_path=self._tslpatch_order_path,
+                    categories_path=self._categories_path,
                     progress=lambda current, total, name, status: self.progress.emit(current, total, name, status),
                 )
             )

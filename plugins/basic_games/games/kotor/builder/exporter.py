@@ -9,6 +9,8 @@ from archive_service import ArchiveService
 from hash_utils import file_hash as _file_hash
 from hash_utils import file_hashes as _file_hashes
 from kson_io import write_kson
+from kson_metadata import category_catalog, export_metadata
+from kson_patchdata import package_recipe
 
 
 TEXT_EXTENSIONS = {".ini", ".cfg", ".txt"}
@@ -67,27 +69,38 @@ def build_instruction_set(
     mods: list[BuildInputMod],
     tslpatch_order_path: Path | None = None,
     progress=None,
+    categories_path: Path | None = None,
 ) -> BuildResult:
     warnings: list[str] = []
     skipped: list[str] = []
-    ordered_mods = sorted(mods, key=lambda item: item.priority)
+    ordered_mods = sorted((mod for mod in mods if not mod.mod_name.casefold().startswith("[patched]")),
+                          key=lambda item: item.priority)
     payload = {
         "format": "kotor-builder-instructions",
-        "format_version": 1,
+        "format_version": 2,
         "game": game_name,
         "tslpatch_order": _read_tslpatch_order(tslpatch_order_path),
         "mods": [],
     }
 
     total = len(ordered_mods)
+    catalogs = {}
     if progress and ordered_mods:
         progress(0, total, "Archive reader", "Using MO2's archive service")
 
     for index, mod in enumerate(ordered_mods, start=1):
+        if sum(p.is_file() and p.suffix.casefold() == ".patchdata" for p in mod.mod_path.iterdir()) > 1:
+            raise ValueError(f"{mod.mod_name} contains multiple .patchdata files. Install each option as a separate mod.")
         if progress:
             progress(index, total, mod.mod_name, "Reading archive and installed files")
         try:
-            payload["mods"].append(_build_mod_payload(mod, warnings, progress, index, total))
+            item = _build_mod_payload(mod, warnings, progress, index, total)
+            if (mod.mod_path / "meta.ini").is_file():
+                registry = categories_path or mod.mod_path.parent.parent / "categories.dat"
+                if registry not in catalogs:
+                    catalogs[registry] = category_catalog(registry)
+                item["mo2_metadata"] = export_metadata(mod.mod_path, catalogs[registry])
+            payload["mods"].append(item)
         except ArchiveExtractionError:
             raise
         except Exception as exc:
@@ -151,11 +164,21 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
     installed_files = _installed_files(mod.mod_path, progress, current, total, mod.mod_name)
     used_archive_paths: set[str] = set()
     actions = []
+    package = None
     if progress:
         progress(current, total, mod.mod_name, f"Comparing {len(installed_files)} installed files to {len(archive_files)} archive files")
     for installed in installed_files:
         installed_name = Path(installed["path"]).name.casefold()
         same_hash = archive_by_hash.get(installed["xxh3"], [])
+        if installed_name.endswith(".patchdata") and "/" not in installed["path"]:
+            if same_hash:
+                source = same_hash[0]["path"]
+                used_archive_paths.add(source)
+                package = {"filename": installed["path"], "source": source, "xxh3": installed["xxh3"]}
+            else:
+                package = package_recipe(mod.mod_path / installed["path"], archive_files, archive_by_hash)
+                used_archive_paths.update(m["source"] for m in package["members"] if "source" in m)
+            continue
         same_name = archive_by_name.get(installed_name, [])
         source = same_hash[0] if same_hash else (same_name[0] if same_name else None)
         if source:
@@ -219,6 +242,7 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
         "file_id": mod.file_id,
         "archive_files": [_without_data(item) for item in archive_files],
         "actions": actions,
+        **({"patchdata": package} if package is not None else {}),
     }
 
 

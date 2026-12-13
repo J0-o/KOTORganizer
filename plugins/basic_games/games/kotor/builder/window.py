@@ -9,6 +9,7 @@ from PyQt6.QtCore import QPoint, QProcess, QThread, QTimer, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -453,6 +454,8 @@ class KotorBuilderWindow(QWidget):
         ordered_names = list(self._organizer.modList().allModsByProfilePriority())
         installed: list[_InstalledModEntry] = []
         for priority, mod_name in enumerate(ordered_names):
+            if mod_name.casefold().startswith("[patched]"):
+                continue
             mod_path = mods_root / mod_name
             if mod_path.exists() and mod_path.is_dir():
                 enabled = bool(self._organizer.modList().state(mod_name) & mobase.ModState.ACTIVE)
@@ -1427,11 +1430,6 @@ class KotorBuilderWindow(QWidget):
 
 
     def _prepare_for_build(self):
-        patcher_tab = getattr(self._game, "_patcher_tab", None)
-        clear_generated_patcher_mod = getattr(patcher_tab, "clear_generated_patcher_mod", None)
-        if callable(clear_generated_patcher_mod):
-            clear_generated_patcher_mod()
-
         texture_tab = getattr(self._game, "_texture_tab", None)
         run_unhide_all_for_build = getattr(texture_tab, "run_unhide_all_for_build", None)
         if callable(run_unhide_all_for_build):
@@ -1447,6 +1445,7 @@ class KotorBuilderWindow(QWidget):
             output_path,
             valid_mods,
             Path(self._organizer.profilePath()) / "tslpatch_order.json",
+            Path(QApplication.instance().property("dataPath") or Path(self._organizer.modsPath()).parent) / "categories.dat",
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)

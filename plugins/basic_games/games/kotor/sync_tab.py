@@ -1359,7 +1359,10 @@ class Kotor2SyncTab(QWidget):
             _log_warning("Sync skipped: could not prepare filtered KSON.")
             return
         thread = QThread(self)
-        worker = _SyncWorker(sync_kson_path, self._downloads_path(), Path(self._organizer.modsPath()), Path(self._organizer.profilePath()))
+        mods_path = Path(self._organizer.modsPath())
+        category_dir = Path(QApplication.instance().property("dataPath") or mods_path.parent)
+        worker = _SyncWorker(sync_kson_path, self._downloads_path(), mods_path, Path(self._organizer.profilePath()),
+                             category_dir / "categories.dat")
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._update_sync_progress)
@@ -1397,7 +1400,7 @@ class Kotor2SyncTab(QWidget):
         for warning in result.warnings[:30]:
             _log_warning(warning)
         refresh_mo2(self._organizer, self)
-        QTimer.singleShot(750, self._run_post_sync_steps)
+        QTimer.singleShot(750, lambda: self._run_post_sync_steps(result.pending_categories))
 
     def _fail_sync(self, message: str):
         stopped = "stopped" in message.lower()
@@ -1422,7 +1425,25 @@ class Kotor2SyncTab(QWidget):
         self._update_sync_button_state()
 
 
-    def _run_post_sync_steps(self):
+    def _run_post_sync_steps(self, pending_categories, retries=20):
+        waiting = {}
+        for mod_name, categories in pending_categories.items():
+            try:
+                mod = self._organizer.modList().getMod(mod_name)
+                if mod is None and retries:
+                    waiting[mod_name] = categories
+                    continue
+                if mod is None:
+                    raise LookupError("MO2 did not load the installed mod")
+                for name in categories:
+                    mod.addCategory(name)
+            except Exception as exc:
+                message = f"Could not restore categories for {mod_name}: {exc}"
+                self._details.appendPlainText(message)
+                _log_warning(message)
+        if waiting:
+            QTimer.singleShot(500, lambda: self._run_post_sync_steps(waiting, retries - 1))
+            return
         patcher_tab = getattr(self._game, "_patcher_tab", None)
         run_after_sync = getattr(patcher_tab, "run_after_sync", None)
         if not callable(run_after_sync):

@@ -235,12 +235,13 @@ class _SyncWorker(QObject):
     failed = pyqtSignal(str)
 
 
-    def __init__(self, kson_path: Path, downloads_path: Path, mods_path: Path, profile_path: Path):
+    def __init__(self, kson_path: Path, downloads_path: Path, mods_path: Path, profile_path: Path, categories_path: Path):
         super().__init__()
         self._kson_path = kson_path
         self._downloads_path = downloads_path
         self._mods_path = mods_path
         self._profile_path = profile_path
+        self._categories_path = categories_path
         self._cancel_requested = False
 
 
@@ -257,6 +258,7 @@ class _SyncWorker(QObject):
                 self._profile_path,
                 progress=self.progress.emit,
                 cancelled=lambda: self._cancel_requested,
+                categories_path=self._categories_path,
             )
             self.finished.emit(result)
         except Exception as exc:
