@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QCoreApplication, QThread, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtCore import QCoreApplication, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, install_release, read_manifest
+from ui_theme import refresh_mo2
 
 
 def kpm_directory():
@@ -47,6 +48,7 @@ class KpmTab(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.tree = QTreeWidget()
+        self.tree.itemChanged.connect(self.toggle_patch)
         self.tree.setHeaderLabels(["Patch", "Source mod / value", "Version", "Author", "File"])
         self.tree.setColumnWidth(0, 240)
         self.tree.setColumnWidth(1, 250)
@@ -130,35 +132,72 @@ class KpmTab(QWidget):
     def refresh(self):
         self.tree.clear()
         mods = self.organizer.modList()
-        packages = []
-        winners = {}
         for name in mods.allModsByProfilePriority():
             if not mods.state(name) & mobase.ModState.ACTIVE:
                 continue
             mod = mods.getMod(name)
             if mod is None:
                 continue
-            for path in sorted(Path(mod.absolutePath()).glob("*.kpatch")):
-                if path.is_file():
-                    packages.append((name, path))
-                    winners[path.name.casefold()] = name
-        for name, path in packages:
-            row = QTreeWidgetItem(self.tree, [path.stem, name, "", "", path.name])
-            try:
-                manifest = read_manifest(path)
-                patch = manifest["patch"]
-                row.setText(0, str(patch.get("name") or path.stem))
-                row.setText(2, str(patch.get("version", "")))
-                row.setText(3, str(patch.get("author", "")))
-                for key, value in patch.items():
+            for path in sorted(Path(mod.absolutePath()).glob("*.kpatch*")):
+                if path.name.casefold().endswith((".kpatch", ".kpatch.mohidden")) and path.is_file():
+                    self.add_patch(name, path)
+        self.update_winners()
+        self.empty.setVisible(self.tree.topLevelItemCount() == 0)
+
+    def add_patch(self, name, path):
+        hidden = path.suffix.casefold() == ".mohidden"
+        filename = path.stem if hidden else path.name
+        title = Path(filename).stem
+        row = QTreeWidgetItem([title, name, "", "", filename])
+        row.setData(0, Qt.ItemDataRole.UserRole, str(path))
+        row.setCheckState(0, Qt.CheckState.Unchecked if hidden else Qt.CheckState.Checked)
+        row.setToolTip(0, "Enable or hide this file in the source mod for all profiles that use it.")
+        try:
+            manifest = read_manifest(path)
+            patch = manifest["patch"]
+            row.setText(0, str(patch.get("name") or title))
+            row.setText(2, str(patch.get("version", "")))
+            row.setText(3, str(patch.get("author", "")))
+            for key, value in patch.items():
+                _metadata(row, key, value)
+            for key, value in manifest.items():
+                if key != "patch":
                     _metadata(row, key, value)
-                for key, value in manifest.items():
-                    if key != "patch":
-                        _metadata(row, key, value)
-            except Exception as error:
-                _metadata(row, "Manifest error", str(error))
-                row.setText(0, f"{path.stem} (unreadable manifest)")
-            winner = winners[path.name.casefold()]
-            if name != winner:
-                row.setText(4, f"{path.name} (overridden by {winner})")
-        self.empty.setVisible(not packages)
+        except Exception as error:
+            _metadata(row, "Manifest error", str(error))
+            row.setText(0, f"{title} (unreadable manifest)")
+        self.tree.addTopLevelItem(row)
+
+    def update_winners(self):
+        winners = {}
+        for index in reversed(range(self.tree.topLevelItemCount())):
+            row = self.tree.topLevelItem(index)
+            path = Path(row.data(0, Qt.ItemDataRole.UserRole))
+            label = path.name
+            if row.checkState(0) == Qt.CheckState.Checked:
+                winner = winners.setdefault(label.casefold(), row.text(1))
+                if winner != row.text(1):
+                    label += f" (overridden by {winner})"
+            row.setText(4, label)
+
+    def toggle_patch(self, row, column):
+        if column != 0 or row.parent() is not None:
+            return
+        path = Path(row.data(0, Qt.ItemDataRole.UserRole))
+        hidden = path.suffix.casefold() == ".mohidden"
+        if hidden != (row.checkState(0) == Qt.CheckState.Checked):
+            return
+        destination = path.with_suffix("") if hidden else path.with_name(path.name + ".mohidden")
+        try:
+            if destination.exists():
+                raise FileExistsError(f"{destination.name} already exists in {row.text(1)}.")
+            path.rename(destination)
+        except OSError as error:
+            with QSignalBlocker(self.tree):
+                row.setCheckState(0, Qt.CheckState.Unchecked if hidden else Qt.CheckState.Checked)
+            QMessageBox.warning(self, "KPM patch", str(error))
+            return
+        with QSignalBlocker(self.tree):
+            row.setData(0, Qt.ItemDataRole.UserRole, str(destination))
+            self.update_winners()
+        refresh_mo2(self.organizer, self)

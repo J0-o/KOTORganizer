@@ -138,7 +138,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
     def dataLooksValid(self, filetree: mobase.IFileTree) -> mobase.ModDataChecker.CheckReturn:
         root_files = {entry.name().lower() for entry in filetree if entry.isFile()}
-        if any(name.endswith((".patchdata", ".kpatch")) or is_output_marker(name) for name in root_files):
+        if any(name.endswith((".patchdata", ".kpatch", ".kpatch.mohidden")) or is_output_marker(name) for name in root_files):
             return mobase.ModDataChecker.VALID
         if self._find_dirs_named(filetree, "tslpatchdata"):
             return mobase.ModDataChecker.INVALID
