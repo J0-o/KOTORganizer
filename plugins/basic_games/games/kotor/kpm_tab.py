@@ -71,23 +71,31 @@ class KpmTab(QWidget):
         for signal in (mods.onModStateChanged, mods.onModInstalled, mods.onModRemoved, mods.onModMoved):
             signal(self.schedule)
         self.update_button()
-        if self.run_selector is not None and not self.selection_initialized():
+        self.selection_timer = QTimer(self)
+        self.selection_timer.setSingleShot(True)
+        self.selection_timer.timeout.connect(self.select_on_detection)
+        if self.run_selector is not None:
             self.run_selector.model().rowsInserted.connect(self.schedule_selection)
+            self.run_selector.currentIndexChanged.connect(self.schedule_selection)
+            self.run_selector.activated.connect(self.user_selected_executable)
             self.schedule_selection()
 
-    def selection_initialized(self):
-        return self.organizer.persistent(self.organizer.managedGame().name(), "kpmRunSelectionInitialized", False)
+    def user_selected_executable(self, index):
+        if index > 0 and self.run_selector.findText(EXECUTABLE_TITLE) >= 0:
+            self.organizer.setPersistent(self.organizer.managedGame().name(), "kpmRunSelectionUserChoice",
+                                         self.run_selector.itemText(index) != EXECUTABLE_TITLE)
 
     def schedule_selection(self, *_):
-        QTimer.singleShot(0, self.select_on_detection)
+        self.selection_timer.start(0)
 
     def select_on_detection(self):
-        if self.selection_initialized() or self.run_selector is None or not (kpm_directory() / LAUNCHER).is_file():
+        if self.run_selector is None or not self.run_selector.isEnabled():
+            return
+        if self.organizer.persistent(self.organizer.managedGame().name(), "kpmRunSelectionUserChoice", False):
             return
         index = self.run_selector.findText(EXECUTABLE_TITLE)
-        if index >= 0 and self.run_selector.isEnabled():
+        if index >= 0 and index != self.run_selector.currentIndex() and (kpm_directory() / LAUNCHER).is_file():
             self.run_selector.setCurrentIndex(index)
-            self.organizer.setPersistent(self.organizer.managedGame().name(), "kpmRunSelectionInitialized", True)
 
     def install_finished(self, version):
         self.select_on_detection()
