@@ -3,9 +3,11 @@ import hashlib
 import json
 import re
 import shutil
+import sqlite3
 import tempfile
 import tomllib
 import zipfile
+from contextlib import closing
 from pathlib import Path, PureWindowsPath
 from urllib.request import Request, urlopen
 
@@ -32,6 +34,23 @@ def executable_hashes(executable):
         if re.fullmatch("[0-9a-f]{64}", original):
             hashes.add(original)
     return hashes
+
+
+def game_version_label(databases, hashes):
+    if hashes:
+        for database in databases.glob("*.db"):
+            try:
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+                    for digest, game, version in connection.execute(
+                        "SELECT sha256_hash, game_name, version_string FROM game_version"
+                    ):
+                        if str(digest).lower() in hashes:
+                            words = {"gog": "GOG", "steam": "Steam", "aspyr": "Aspyr", "cd": "CD", "103": "1.03"}
+                            version = " ".join(words.get(word, word) for word in str(version).split())
+                            return f"{game} · {version}"
+            except sqlite3.Error:
+                continue
+    return ""
 
 
 def read_manifest(path):

@@ -1,12 +1,11 @@
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QCoreApplication, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QPalette
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtCore import QCoreApplication, QFile, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, executable_hashes, install_release, read_manifest
-from ui_theme import refresh_mo2
+from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, executable_hashes, game_version_label, install_release, read_manifest
+from ui_theme import mo2_conflict_red, refresh_mo2, tree_conflict_row_color
 
 
 def kpm_directory():
@@ -36,8 +35,11 @@ class KpmTab(QWidget):
         self.install.clicked.connect(self.start_install)
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.game_version = QLabel()
         self.tree = QTreeWidget()
         self.tree.itemChanged.connect(self.toggle_patch)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.patch_menu)
         self.tree.setRootIsDecorated(False)
         self.tree.setItemsExpandable(False)
         self.tree.setHeaderLabels(["Patch", "Source mod", "Version", "Author", "File"])
@@ -47,6 +49,7 @@ class KpmTab(QWidget):
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.install)
         toolbar.addWidget(self.status, 1)
+        toolbar.addWidget(self.game_version)
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
         layout.addWidget(self.empty)
@@ -96,6 +99,7 @@ class KpmTab(QWidget):
         if self.run_selector is None or self.run_selector.findText(EXECUTABLE_TITLE) < 0:
             message += f" Restart MO2 to load {EXECUTABLE_TITLE} in the Run menu."
         self.status.setText(message)
+        self.refresh()
 
     def schedule(self, *_):
         if self.isVisible():
@@ -125,6 +129,8 @@ class KpmTab(QWidget):
         mods = self.organizer.modList()
         executable = Path(self.game.gameDirectory().absoluteFilePath(self.game.binaryName()))
         hashes = executable_hashes(executable)
+        version = game_version_label(kpm_directory() / "bin/AddressDatabases", hashes)
+        conflict_color = tree_conflict_row_color(self.tree, mo2_conflict_red(), 0.34)
         for name in mods.allModsByProfilePriority():
             if not mods.state(name) & mobase.ModState.ACTIVE:
                 continue
@@ -133,11 +139,15 @@ class KpmTab(QWidget):
                 continue
             for path in sorted(Path(mod.absolutePath()).glob("*.kpatch*")):
                 if path.name.casefold().endswith((".kpatch", ".kpatch.mohidden")) and path.is_file():
-                    self.add_patch(name, path, executable.name, hashes)
+                    manifest_version = self.add_patch(name, path, executable.name, hashes, conflict_color)
+                    version = version or manifest_version
+        fallback = "Unrecognized version" if hashes else "Executable unavailable"
+        self.game_version.setText(version or f"{executable.name} · {fallback}")
+        self.game_version.setToolTip(str(executable))
         self.update_winners()
         self.empty.setVisible(self.tree.topLevelItemCount() == 0)
 
-    def add_patch(self, name, path, exe_name, hashes):
+    def add_patch(self, name, path, exe_name, hashes, conflict_color):
         hidden = path.suffix.casefold() == ".mohidden"
         filename = path.stem if hidden else path.name
         title = Path(filename).stem
@@ -145,6 +155,7 @@ class KpmTab(QWidget):
         row.setData(0, Qt.ItemDataRole.UserRole, str(path))
         row.setCheckState(0, Qt.CheckState.Unchecked if hidden else Qt.CheckState.Checked)
         unsupported = False
+        matched_version = ""
         try:
             manifest = read_manifest(path)
             patch = manifest["patch"]
@@ -165,6 +176,7 @@ class KpmTab(QWidget):
                 unsupported = True
             else:
                 reason = ""
+                matched_version = next(key for key, digest in versions.items() if str(digest).lower() in hashes)
             tooltip = "\n\n".join(filter(None, (tooltip, reason)))
         except Exception as error:
             tooltip = f"Manifest error: {error}"
@@ -172,8 +184,33 @@ class KpmTab(QWidget):
         for column in range(row.columnCount()):
             row.setToolTip(column, tooltip)
             if unsupported:
-                row.setForeground(column, self.tree.palette().brush(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
+                row.setBackground(column, conflict_color)
         self.tree.addTopLevelItem(row)
+        return matched_version
+
+    def patch_menu(self, position):
+        row = self.tree.itemAt(position)
+        if row is None:
+            return
+        path = Path(row.data(0, Qt.ItemDataRole.UserRole))
+        mod_name = row.text(1)
+        menu = QMenu(self)
+        delete = menu.addAction("Delete patch…")
+        if menu.exec(self.tree.viewport().mapToGlobal(position)) is delete:
+            self.delete_patch(path, mod_name)
+
+    def delete_patch(self, path, mod_name):
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(self, "Delete KPM patch",
+                                f"Move {path.name} from {mod_name} to the Recycle Bin?\n\n"
+                                "This affects every profile that uses this mod.",
+                                buttons.Yes | buttons.Cancel, buttons.Cancel) != buttons.Yes:
+            return
+        if not QFile(str(path)).moveToTrash():
+            QMessageBox.warning(self, "Delete KPM patch", f"Could not move {path.name} to the Recycle Bin.")
+            return
+        self.refresh()
+        refresh_mo2(self.organizer, self)
 
     def update_winners(self):
         winners = {}
