@@ -6,7 +6,7 @@ from PyQt6.QtCore import QCoreApplication, QDir, QSettings, Qt, QTimer
 from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 
 from info_tab import KotorInfoTab
-from kpm import LAUNCHER
+from kpm import EXECUTABLE_TITLE, LAUNCHER
 from kpm_tab import KpmTab, kpm_directory
 from moddatachecker import KotorModDataCheckerBase
 from patcher_tab import Kotor2PatcherTab
@@ -28,7 +28,7 @@ class KotorGameMixin:
         launcher = kpm_directory() / LAUNCHER
         if not launcher.is_file():
             return []
-        entry = mobase.ExecutableInfo("KOTOR Patch Manager", str(launcher))
+        entry = mobase.ExecutableInfo(EXECUTABLE_TITLE, str(launcher))
         return [entry.withWorkingDirectory(str(launcher.parent))
                 .withArgument(f'"{game_exe}"').withArgument("--patches")
                 .withArgument(f'"{self.gameDirectory().absolutePath()}"')]

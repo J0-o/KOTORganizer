@@ -2,9 +2,9 @@ from pathlib import Path
 
 import mobase
 from PyQt6.QtCore import QCoreApplication, QThread, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from kpm import LAUNCHER, VERSION_FILE, install_release, read_manifest
+from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, install_release, read_manifest
 
 
 def kpm_directory():
@@ -13,14 +13,15 @@ def kpm_directory():
 
 class _InstallWorker(QThread):
     result = pyqtSignal(str)
+    installed = pyqtSignal(str)
 
     def run(self):
         try:
             version = install_release(kpm_directory())
-            message = f"KPM {version} installed. Restart MO2 to reload its executable list."
         except Exception as error:
-            message = f"KPM installation failed: {error}"
-        self.result.emit(message)
+            self.result.emit(f"KPM installation failed: {error}")
+        else:
+            self.installed.emit(version)
 
 
 def _metadata(parent, key, value):
@@ -40,6 +41,7 @@ class KpmTab(QWidget):
     def __init__(self, parent, organizer):
         super().__init__(parent)
         self.organizer = organizer
+        self.run_selector = parent.findChild(QComboBox, "executablesListBox") if parent else None
         self.install = QPushButton()
         self.install.clicked.connect(self.start_install)
         self.status = QLabel()
@@ -58,6 +60,7 @@ class KpmTab(QWidget):
         layout.addWidget(self.tree)
         self.worker = _InstallWorker(self)
         self.worker.result.connect(self.status.setText)
+        self.worker.installed.connect(self.install_finished)
         self.worker.finished.connect(self.update_button)
         QCoreApplication.instance().aboutToQuit.connect(lambda: self.worker.wait())
         self.timer = QTimer(self)
@@ -68,6 +71,30 @@ class KpmTab(QWidget):
         for signal in (mods.onModStateChanged, mods.onModInstalled, mods.onModRemoved, mods.onModMoved):
             signal(self.schedule)
         self.update_button()
+        if self.run_selector is not None and not self.selection_initialized():
+            self.run_selector.model().rowsInserted.connect(self.schedule_selection)
+            self.schedule_selection()
+
+    def selection_initialized(self):
+        return self.organizer.persistent(self.organizer.managedGame().name(), "kpmRunSelectionInitialized", False)
+
+    def schedule_selection(self, *_):
+        QTimer.singleShot(0, self.select_on_detection)
+
+    def select_on_detection(self):
+        if self.selection_initialized() or self.run_selector is None or not (kpm_directory() / LAUNCHER).is_file():
+            return
+        index = self.run_selector.findText(EXECUTABLE_TITLE)
+        if index >= 0 and self.run_selector.isEnabled():
+            self.run_selector.setCurrentIndex(index)
+            self.organizer.setPersistent(self.organizer.managedGame().name(), "kpmRunSelectionInitialized", True)
+
+    def install_finished(self, version):
+        self.select_on_detection()
+        message = f"KPM {version} installed."
+        if self.run_selector is None or self.run_selector.findText(EXECUTABLE_TITLE) < 0:
+            message += f" Restart MO2 to load {EXECUTABLE_TITLE} in the Run menu."
+        self.status.setText(message)
 
     def schedule(self, *_):
         if self.isVisible():
