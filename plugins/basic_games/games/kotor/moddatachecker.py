@@ -23,6 +23,10 @@ from basic_games.basic_features.utils import is_directory
 from patcher_entries import is_output_marker
 
 
+def _is_root_game_file(name):
+    return name.lower() == "dialog.tlk" or name.lower().endswith(".kpatch")
+
+
 
 class KotorModDataCheckerBase(BasicModDataChecker):
     _valid_map = {
@@ -96,7 +100,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         if is_directory(file_node):
             return False
         file_name = file_node.name().lower()
-        if file_name == "dialog.tlk":
+        if _is_root_game_file(file_name):
             return True
         _, ext = os.path.splitext(file_name)
         if ext in self._ignored_exts:
@@ -110,7 +114,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         valid_exts = set(ext for exts in self._valid_map.values() for ext in exts)
 
         for entry in list(filetree):
-            if entry.name().lower() in valid_top or is_output_marker(entry.name().lower()):
+            if entry.name().lower() in valid_top or _is_root_game_file(entry.name()) or is_output_marker(entry.name().lower()):
                 continue
             entry.detach()
 
@@ -123,7 +127,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
             if is_directory(child):
                 child.detach()
                 continue
-            if child.name().lower() == "dialog.tlk":
+            if _is_root_game_file(child.name()):
                 filetree.move(child, child.name())
                 continue
 
@@ -134,7 +138,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
     def dataLooksValid(self, filetree: mobase.IFileTree) -> mobase.ModDataChecker.CheckReturn:
         root_files = {entry.name().lower() for entry in filetree if entry.isFile()}
-        if any(name.endswith(".patchdata") or is_output_marker(name) for name in root_files):
+        if any(name.endswith((".patchdata", ".kpatch")) or is_output_marker(name) for name in root_files):
             return mobase.ModDataChecker.VALID
         if self._find_dirs_named(filetree, "tslpatchdata"):
             return mobase.ModDataChecker.INVALID
@@ -251,7 +255,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         def _iter_valid_loose_moves(node):
             for child in node:
                 if self._is_valid_mod_file(child):
-                    destination = "dialog.tlk" if child.name().lower() == "dialog.tlk" else f"override/{child.name()}"
+                    destination = child.name() if _is_root_game_file(child.name()) else f"override/{child.name()}"
                     yield child, destination
 
         root_files = [entry for entry in list(filetree) if not is_directory(entry)]
@@ -390,7 +394,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
                 output = filetree.createOrphanTree()
                 for file_node in final_moves.values():
-                    destination = "dialog.tlk" if file_node.name().lower() == "dialog.tlk" else f"override/{file_node.name()}"
+                    destination = file_node.name() if _is_root_game_file(file_node.name()) else f"override/{file_node.name()}"
                     output.copy(file_node, destination)
                 return output
 
@@ -409,7 +413,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                     if is_directory(child):
                         _move_files_only(child)
                     else:
-                        if child.name().lower() == "dialog.tlk":
+                        if _is_root_game_file(child.name()):
                             existing = self._find_entry_by_relpath(filetree, child.name())
                             if existing is not None and existing is not child:
                                 existing.detach()
@@ -430,7 +434,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                 filetree.addDirectory("override")
 
             for file_node in loose_valid:
-                if file_node.name().lower() == "dialog.tlk":
+                if _is_root_game_file(file_node.name()):
                     continue
                 destination = f"override/{file_node.name()}"
                 existing = self._find_entry_by_relpath(filetree, destination)

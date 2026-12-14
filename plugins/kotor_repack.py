@@ -258,6 +258,8 @@ def source_groups(tree, checker, loose_only=False):
                 group = "/".join(parts[:-1])
                 if parts[-1].casefold() == "dialog.tlk":
                     dest = "dialog.tlk"
+            if parts[-1].casefold().endswith(".kpatch"):
+                dest = parts[-1]
             loose.setdefault(group or "(root)", {})[dest] = entry
     return patches, loose
 
