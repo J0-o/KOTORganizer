@@ -341,5 +341,5 @@ class KotorGameMixin:
             self._info_tab = KotorInfoTab(main_window, self._organizer, self)
             tab_widget.insertTab(sync_index + 1, self._info_tab, "Info")
         if not any(tab_widget.tabText(i) == "KPM" for i in range(tab_widget.count())):
-            self._kpm_tab = KpmTab(main_window, self._organizer)
+            self._kpm_tab = KpmTab(main_window, self._organizer, self)
             tab_widget.insertTab(package_index + 1, self._kpm_tab, "KPM")

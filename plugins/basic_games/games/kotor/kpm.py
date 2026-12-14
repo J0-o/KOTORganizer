@@ -16,6 +16,24 @@ EXECUTABLE_TITLE = "KOTOR + KPM"
 VERSION_FILE = ".kotorganizer-kpm-version"
 
 
+def executable_hashes(executable):
+    try:
+        with executable.open("rb") as stream:
+            current = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        return set()
+    hashes = {current}
+    try:
+        state = json.loads(executable.with_name("kpm_install_state.json").read_bytes())
+    except (OSError, ValueError):
+        return hashes
+    if isinstance(state, dict) and str(state.get("CurrentHash")).lower() == current:
+        original = str(state.get("OriginalHash")).lower()
+        if re.fullmatch("[0-9a-f]{64}", original):
+            hashes.add(original)
+    return hashes
+
+
 def read_manifest(path):
     with zipfile.ZipFile(path) as package:
         info = package.getinfo("manifest.toml")
