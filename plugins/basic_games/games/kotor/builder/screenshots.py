@@ -14,6 +14,7 @@ from PyQt6.QtGui import QImage, QPainter
 
 
 _WEBP_QUALITY = 50
+_PREVIEW_WIDTH, _PREVIEW_HEIGHT = 768, 432
 
 
 class _DownloadTooLarge(ValueError):
@@ -70,26 +71,34 @@ def _download(url, limit, *, first_frame=False):
     return data
 
 
+def _save_preview(image, path):
+    if image.isNull():
+        return False
+    image = image.scaled(_PREVIEW_WIDTH, _PREVIEW_HEIGHT, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    canvas = QImage(_PREVIEW_WIDTH, _PREVIEW_HEIGHT, QImage.Format.Format_RGB32)
+    canvas.fill(Qt.GlobalColor.black)
+    painter = QPainter(canvas)
+    painter.drawImage((canvas.width() - image.width()) // 2, (canvas.height() - image.height()) // 2, image)
+    painter.end()
+    return canvas.save(str(path), "WEBP", _WEBP_QUALITY)
+
+
 def _collect_one(page_id, url, version, cache):
     key = hashlib.sha256(f"{page_id}/{version}".encode()).hexdigest()
-    photo = cache / f"{key}.q{_WEBP_QUALITY}.webp"
+    photo = cache / f"{key}.{_PREVIEW_WIDTH}x{_PREVIEW_HEIGHT}.q{_WEBP_QUALITY}.webp"
     record = cache / (key + ".json")
     if photo.is_file() and record.is_file():
         return photo, json.loads(record.read_text(encoding="utf-8"))
-    previous = cache / (key + ".webp")
-    if previous.is_file() and record.is_file():
+    if record.is_file():
         with tempfile.TemporaryDirectory(dir=cache) as work:
             converted = Path(work) / photo.name
-            if QImage(str(previous)).save(str(converted), "WEBP", _WEBP_QUALITY):
-                converted.replace(photo)
-                return photo, json.loads(record.read_text(encoding="utf-8"))
-    try:
-        page = _download(url, 4 << 20).decode("utf-8", errors="replace")
-    except OSError:
-        legacy_photo = cache / (key + ".jpg")
-        if legacy_photo.is_file() and record.is_file():
-            return legacy_photo, json.loads(record.read_text(encoding="utf-8"))
-        raise
+            for suffix in (".webp", ".q50.webp", ".jpg"):
+                previous = cache / (key + suffix)
+                if previous.is_file() and _save_preview(QImage(str(previous)), converted):
+                    converted.replace(photo)
+                    return photo, json.loads(record.read_text(encoding="utf-8"))
+    page = _download(url, 4 << 20).decode("utf-8", errors="replace")
     for block in re.findall(r"""<script\b[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""", page, re.I | re.S):
         try:
             item = json.loads(block)
@@ -115,18 +124,12 @@ def _collect_one(page_id, url, version, cache):
     image = QImage.fromData(data)
     if image.isNull():
         raise ValueError("Could not decode gallery image")
-    image = image.scaled(960, 540, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-    canvas = QImage(960, 540, QImage.Format.Format_RGB32)
-    canvas.fill(Qt.GlobalColor.black)
-    painter = QPainter(canvas)
-    painter.drawImage((960 - image.width()) // 2, (540 - image.height()) // 2, image)
-    painter.end()
     author = item.get("author") or {}
     metadata = {"author": author.get("name", "") if isinstance(author, dict) else "",
                 "version": item.get("softwareVersion") or ""}
     with tempfile.TemporaryDirectory(dir=cache) as work:
         temp_image = Path(work) / photo.name
-        if not canvas.save(str(temp_image), "WEBP", _WEBP_QUALITY):
+        if not _save_preview(image, temp_image):
             raise OSError("Could not save WebP preview")
         temp_record = Path(work) / record.name
         temp_record.write_text(json.dumps(metadata), encoding="utf-8")
