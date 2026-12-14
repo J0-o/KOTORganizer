@@ -1,5 +1,6 @@
 """MO2 archive installer for KotOR TSLPatcher repacks."""
 import logging
+from collections import Counter
 import re
 import shutil
 import sys
@@ -85,8 +86,13 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     dialog.setWindowTitle("KOTOR Mod Archive Repack and Install")
     layout = QVBoxLayout(dialog)
     loose_only = not inis
-    message = QLabel("Check the folders to install. Drag them into order. If two folders supply the same file, "
-                     "the lower folder wins." if loose_only else
+    kpm_labels = {label for label, files in loose.items()
+                  if label.casefold().endswith(".kpatch") and PureWindowsPath(label).name in files}
+    mixed_kpm = bool(kpm_labels) and not loose_only
+    message = QLabel("Check the loose-file choices to install. Drag them into order. If two choices supply the same file, "
+                     "the lower choice wins." if loose_only else
+                     "Check any KPM patches to install. You can also check one other archive part. "
+                     "Select a row to preview it." if mixed_kpm else
                      "This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
                      "so mod priority controls conflicts. Edits that need the patcher are saved in a "
                      ".patchdata package for the Patch Data tab.\n\n"
@@ -130,7 +136,7 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
         right_layout.addWidget(preview, 2)
         def open_file(item):
             try:
-                entry = loose[listing.currentItem().text()][item.text()]
+                entry = loose[listing.currentItem().data(Qt.ItemDataRole.UserRole)][item.text()]
                 if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(extract_file(entry)))):
                     raise OSError("No application could open the selected file.")
             except (RuntimeError, OSError) as error:
@@ -143,9 +149,15 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     details.setVisible(not loose_only)
     panes.setSizes([520, 480])
     dialog.resize(1040, 620)
+    basename_counts = Counter(PureWindowsPath(label).name.casefold() for label in kpm_labels)
     for label, _, option in choices:
-        item = QListWidgetItem(label, listing)
-        if loose_only:
+        basename = PureWindowsPath(label).name
+        text = basename if label in kpm_labels and basename_counts[basename.casefold()] == 1 else label
+        item = QListWidgetItem(text, listing)
+        item.setData(Qt.ItemDataRole.UserRole, label)
+        if label in kpm_labels:
+            item.setToolTip(label)
+        if loose_only or mixed_kpm:
             item.setCheckState(Qt.CheckState.Checked if len(choices) == 1 else Qt.CheckState.Unchecked)
         if option:
             item.setToolTip(option.description)
@@ -156,15 +168,15 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
 
     def checked_folders():
-        return [listing.item(i).text() for i in range(listing.count())
+        return [listing.item(i).data(Qt.ItemDataRole.UserRole) for i in range(listing.count())
                 if listing.item(i).checkState() == Qt.CheckState.Checked]
 
     def update_selection():
         selected = listing.selectedItems()
-        ok.setEnabled(bool(checked_folders() if loose_only else selected))
+        ok.setEnabled(bool(checked_folders() if loose_only or mixed_kpm else selected))
         folder, option = ("", None)
         if selected:
-            folder, option = (selected[0].text(), None) if loose_only else choices[listing.row(selected[0])][1:]
+            folder, option = (selected[0].data(Qt.ItemDataRole.UserRole), None) if loose_only else choices[listing.row(selected[0])][1:]
         open_readme.hide()
         try:
             document = readme_for(relative_name(folder, option.folder) if option else folder)
@@ -192,6 +204,15 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     listing.itemSelectionChanged.connect(update_selection)
     if loose_only:
         listing.itemChanged.connect(lambda _: ok.setEnabled(bool(checked_folders())))
+    elif mixed_kpm:
+        def check_part(item):
+            if item.checkState() == Qt.CheckState.Checked and item.data(Qt.ItemDataRole.UserRole) not in kpm_labels:
+                for row in range(listing.count()):
+                    other = listing.item(row)
+                    if other is not item and other.data(Qt.ItemDataRole.UserRole) not in kpm_labels:
+                        other.setCheckState(Qt.CheckState.Unchecked)
+            ok.setEnabled(bool(checked_folders()))
+        listing.itemChanged.connect(check_part)
     if (loose_only or len(choices) == 1) and choices and listing.item(0).flags() & Qt.ItemFlag.ItemIsEnabled:
         listing.setCurrentRow(0)
     update_selection()
@@ -200,9 +221,14 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     layout.addWidget(buttons)
     if dialog.exec():
         if loose_only:
-            return checked_folders()
+            return None, checked_folders()
+        if mixed_kpm:
+            checked = checked_folders()
+            part = next((choice for choice in choices if choice[0] in checked and choice[2] is not None), None)
+            return part, [label for label in checked if label in loose]
         if listing.selectedItems():
-            return choices[listing.row(listing.selectedItems()[0])]
+            choice = choices[listing.row(listing.selectedItems()[0])]
+            return (choice, []) if choice[2] is not None else (None, [choice[1]])
     return None
 
 
@@ -259,6 +285,7 @@ def source_groups(tree, checker, loose_only=False):
                 if parts[-1].casefold() == "dialog.tlk":
                     dest = "dialog.tlk"
             if parts[-1].casefold().endswith(".kpatch"):
+                group = name
                 dest = parts[-1]
             loose.setdefault(group or "(root)", {})[dest] = entry
     return patches, loose
@@ -361,20 +388,16 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                 return mobase.InstallResult.CANCELED
 
             output = tree.createOrphanTree()
-            if not patches:
-                winners = {}
-                for folder in selected:
-                    for destination, entry in loose[folder].items():
-                        winners[destination.casefold()] = (destination, entry)
-                for destination, entry in winners.values():
-                    output.copy(entry, relative_name(destination))
-                return output
-
-            label, folder, option = selected
-            if option is None:
+            part, loose_choices = selected
+            winners = {}
+            for folder in loose_choices:
                 for destination, entry in loose[folder].items():
-                    output.copy(entry, relative_name(destination))
+                    winners[destination.casefold()] = (destination, entry)
+            for destination, entry in winners.values():
+                output.copy(entry, relative_name(destination))
+            if part is None:
                 return output
+            label, folder, option = part
 
             files = self.extract(patches[folder])
             source_entries = {path: patches[folder][key] for key, path in files.items()}
@@ -402,7 +425,7 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                         if included is None:
                             return mobase.InstallResult.CANCELED
                         assets = [a for a in assets if a.destination not in conflicts or a.destination in included]
-                        if not assets and not package.exists():
+                        if not assets and not package.exists() and not winners:
                             QMessageBox.information(self._parentWidget(), "Repack for MO2",
                                                     "All files were skipped. There is nothing to install.")
                             return mobase.InstallResult.CANCELED
@@ -414,7 +437,7 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                     if not temp:
                         raise OSError(f"Cannot stage {package.name}")
                     shutil.copyfile(package, temp)
-                elif not assets:
+                elif not assets and not winners:
                     raise ValueError(f"{label} contains no files or patch operations.")
             return output
         except Exception as error:
