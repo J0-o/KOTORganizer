@@ -6,6 +6,8 @@ from PyQt6.QtCore import QCoreApplication, QDir, QSettings, Qt, QTimer
 from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 
 from info_tab import KotorInfoTab
+from kpm import LAUNCHER
+from kpm_tab import KpmTab, kpm_directory
 from moddatachecker import KotorModDataCheckerBase
 from patcher_tab import Kotor2PatcherTab
 from patchdata_tab import PatchDataTab
@@ -21,6 +23,15 @@ class KotorGameMixin:
     _workshop_app_id = ""
     _workshop_game_name = "KOTOR"
     _workshop_warning_text = ""
+
+    def _kpm_executables(self, game_exe):
+        launcher = kpm_directory() / LAUNCHER
+        if not launcher.is_file():
+            return []
+        entry = mobase.ExecutableInfo("KOTOR Patch Manager", str(launcher))
+        return [entry.withWorkingDirectory(str(launcher.parent))
+                .withArgument(f'"{game_exe}"').withArgument("--patches")
+                .withArgument(f'"{self.gameDirectory().absolutePath()}"')]
 
 
     def game_directories(self) -> list[QDir]:
@@ -115,12 +126,12 @@ class KotorGameMixin:
             if not mod_path.exists():
                 continue
             for child in mod_path.iterdir():
-                if child.name.lower() != "dialog.tlk":
+                if child.name.lower() != "dialog.tlk" and child.suffix.lower() != ".kpatch":
                     continue
                 mappings.append(
                     mobase.Mapping(
                         source=str(child),
-                        destination=str(game_path / "dialog.tlk"),
+                        destination=str(game_path / (child.name if child.suffix.lower() == ".kpatch" else "dialog.tlk")),
                         is_directory=False,
                         create_target=False,
                     )
@@ -329,3 +340,6 @@ class KotorGameMixin:
         if info_index is None:
             self._info_tab = KotorInfoTab(main_window, self._organizer, self)
             tab_widget.insertTab(sync_index + 1, self._info_tab, "Info")
+        if not any(tab_widget.tabText(i) == "KPM" for i in range(tab_widget.count())):
+            self._kpm_tab = KpmTab(main_window, self._organizer)
+            tab_widget.insertTab(package_index + 1, self._kpm_tab, "KPM")

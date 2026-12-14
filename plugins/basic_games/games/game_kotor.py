@@ -112,6 +112,7 @@ class StarWarsKotorGame(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
         logger.info(f"[KOTOR Plugin] registering executables: {exe_path}")
         return [
             mobase.ExecutableInfo("KOTOR", exe_path),
+            *self._kpm_executables(exe_path),
         ]
 
 
