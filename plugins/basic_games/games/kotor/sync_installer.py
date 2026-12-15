@@ -1,6 +1,5 @@
 import base64
 import configparser
-import json
 import os
 import shutil
 import stat
@@ -12,7 +11,7 @@ from archive_service import ArchiveService
 from kson_io import load_kson
 from kson_metadata import category_catalog, restore_metadata
 from kson_patchdata import restore_package
-from patcher_entries import PatchEntry, collect_patch_entries
+from patcher_entries import collect_patch_entries, write_patch_order_entries
 
 
 @dataclass
@@ -141,7 +140,7 @@ def _write_patch_order(
             if str(mod.get("mod_name") or "").strip()
         })
         entries = collect_patch_entries(mods_path, profile_order, active_state)
-        _write_patch_order_entries(profile_path / "tslpatch_order.json", entries)
+        write_patch_order_entries(profile_path / "tslpatch_order.json", entries)
     except Exception as exc:
         warnings.append(f"failed to write tslpatch_order.json: {exc}")
 
@@ -152,25 +151,6 @@ def _truthy(value) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "on"}
     return bool(value)
-
-
-def _write_patch_order_entries(path: Path, entries: list[PatchEntry]) -> None:
-    payload = {"patches": []}
-    for entry in entries:
-        payload["patches"].append({
-            "enabled": True,
-            "priority": entry.priority,
-            "mod_name": entry.mod_name,
-            "patch_name": entry.patch_name,
-            "description": entry.description,
-            "ini_short_path": entry.ini_short_path,
-            "destination": entry.destination,
-            "install_paths": entry.install_paths,
-            "files": entry.files,
-            "required": entry.required,
-        })
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def _cleanup_old_mods(old_mods_path: Path | None, warnings: list[str]) -> None:

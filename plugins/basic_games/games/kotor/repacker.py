@@ -266,8 +266,7 @@ def split_recipe(files: dict[str, Path], option: Option, package: Path, metadata
     return list(loose.values())
 
 
-# The Patcher tab and its details dialog expect a directory. Materialize each
-# installed package once per revision for this MO2 process.
+# Materialize each installed package once per revision for this MO2 process.
 _cache = None
 _expanded = {}
 

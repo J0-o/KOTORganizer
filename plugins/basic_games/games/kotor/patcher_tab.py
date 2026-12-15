@@ -13,72 +13,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QPoint, QSize, QTimer, Qt, QUrl
-from PyQt6.QtGui import QBrush, QColor, QDesktopServices, QIcon
-from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QHeaderView,
-    QHBoxLayout,
-    QLabel,
-    QMenu,
-    QPushButton,
-    QTreeWidget,
-    QTreeWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtWidgets import QApplication, QWidget
 from patcher_entries import PatchEntry as _PatcherEntry
-from patcher_entries import collect_patch_entries
+from patcher_entries import collect_patch_entries, write_patch_order_entries
 from patcher_entries import existing_output_marker, is_output_marker, output_name, write_output_marker
 from patch_workspace import PatchWorkspace
 from modlist_indicators import ModListIndicators
 from patch_targets import patch_changes
 from repacker import expand_package
-from rtf_reader import rtf_to_text
-from ui_theme import (
-    configure_refresh_button,
-    configure_tree_widget,
-    mo2_archive_conflict_purple,
-    mo2_conflict_green,
-    mo2_conflict_red,
-    refresh_mo2,
-    set_header_resize_mode,
-    tree_conflict_row_color,
-    tree_row_padding_stylesheet,
-    tree_selected_marker_color,
-)
+from ui_theme import refresh_mo2
 
 logger = logging.getLogger("mobase")
 PATCHER_MOD_BASE_NAME = "[ PATCHER FILES ]"
 PATCHER_CATEGORY_NAME = "[ PATCHER ]"
 
-from patcher_constants import (
-    COL_CONFLICTS,
-    COL_DESCRIPTION,
-    COL_MOD,
-    COL_PATCH,
-    COL_PRIORITY,
-    PATCHER_CONFLICT_INFORMATIONAL,
-    PATCHER_CONFLICT_MIXED,
-    PATCHER_CONFLICT_OVERWRITTEN,
-    PATCHER_CONFLICT_OVERWRITE,
-    PATCHER_TREE_COLUMN_COUNT,
-    ROLE_CONFLICT_SORT,
-    ROLE_DESTINATION,
-    ROLE_FILES,
-    ROLE_INI_PATH,
-    ROLE_INSTALL_PATHS,
-    ROLE_OVERVIEW_COLOR,
-    ROLE_REQUIRED,
-)
-from patcher_delegates import (
-    _ModListContainsFileDelegate,
-    _ModListScrollbarMarkerOverlay,
-    _PatcherConflictOverview,
-    _PatcherItem,
-)
-from patcher_dialogs import _PatcherDetailsDialog, _PatcherRunnerDialog
+from patcher_delegates import _ModListContainsFileDelegate, _ModListScrollbarMarkerOverlay
+from patcher_dialogs import _PatcherRunnerDialog
 
 
 
@@ -88,17 +39,11 @@ class Kotor2PatcherTab(QWidget):
         super().__init__(parent)
         self._organizer = organizer
         self._game = game
-        self._json_path = Path(self._organizer.profilePath()) / "tslpatch_order.json"
-        self._active_conflict_key: str | None = None
-        self._entries: list[_PatcherEntry] = []
-        self._last_profile_order: tuple[str, ...] = tuple()
-        self._pending_click_entry_key: str | None = None
         self._stop_patcher_requested = False
         self._building = False
         self._current_patcher_process: subprocess.Popen[str] | None = None
         self._runner_dialog: _PatcherRunnerDialog | None = None
         self._runner_log_text = ""
-        self._refresh_pending = False
         self._mod_highlight_warning_logged = False
         self._mod_list_highlight_delegate: _ModListContainsFileDelegate | None = None
         self._mod_list_scrollbar_marker: _ModListScrollbarMarkerOverlay | None = None
@@ -108,74 +53,8 @@ class Kotor2PatcherTab(QWidget):
         if mod_list_view is not None and mod_list_view.model() is not None:
             mod_list_view.model().modelReset.connect(self.mod_indicators.refresh)
         self.mod_indicators.refresh()
-        self._patcher_row_size = QSize()
-
-        layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        self._summary_label = QLabel("No patches loaded")
-        refresh_btn = QPushButton("Refresh")
-        configure_refresh_button(refresh_btn)
-        refresh_btn.clicked.connect(self._parse_and_refresh)
-        runner_btn = QPushButton("Open Patcher")
-        runner_btn.clicked.connect(self._open_runner_dialog)
-        header.addWidget(refresh_btn)
-        header.addWidget(self._summary_label)
-        header.addStretch()
-        header.addWidget(runner_btn)
-        layout.addLayout(header)
-
-        self._tree = QTreeWidget()
-        self._tree.setColumnCount(PATCHER_TREE_COLUMN_COUNT)
-        self._tree.setHeaderLabels(["Conflicts", "Mod", "Patch", "Description", "Priority"])
-        configure_tree_widget(
-            self._tree,
-            selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
-            uniform_row_heights=True,
-            alternating_rows=False,
-            mouse_tracking=True,
-        )
-        self._apply_tree_style()
-        self._tree.itemClicked.connect(self._on_item_clicked)
-        self._tree.itemDoubleClicked.connect(self._on_item_double_clicked)
-        self._tree.currentItemChanged.connect(self._on_current_item_changed)
-        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._tree.customContextMenuRequested.connect(self._on_tree_context_menu)
-        header_view = self._tree.header()
-        header_view.setSectionsClickable(True)
-        set_header_resize_mode(header_view, QHeaderView.ResizeMode.Interactive, PATCHER_TREE_COLUMN_COUNT)
-        self._tree.setIconSize(QSize(20, 20))
-        self._patcher_row_size = QSize(
-            0,
-            max(
-                self._tree.fontMetrics().height() + int(round(self._tree.fontMetrics().height() * 0.6)),
-                self._tree.iconSize().height(),
-            ),
-        )
-        self._tree.setColumnWidth(COL_CONFLICTS, 76)
-        self._tree.setColumnWidth(COL_MOD, 220)
-        self._tree.setColumnWidth(COL_PATCH, 130)
-        self._tree.setColumnWidth(COL_DESCRIPTION, 560)
-        self._tree.setColumnWidth(COL_PRIORITY, 56)
-        self._tree.sortItems(COL_PRIORITY, Qt.SortOrder.AscendingOrder)
-        self._conflict_overview = _PatcherConflictOverview(self._tree)
-        tree_layout = QHBoxLayout()
-        tree_layout.setContentsMargins(0, 0, 0, 0)
-        tree_layout.setSpacing(2)
-        tree_layout.addWidget(self._tree, 1)
-        tree_layout.addWidget(self._conflict_overview, 0)
-        layout.addLayout(tree_layout, 3)
-        header_view.sortIndicatorChanged.connect(self._update_conflict_overview)
-
-        self._order_watch_timer = QTimer(self)
-        self._order_watch_timer.setInterval(500)
-        self._order_watch_timer.timeout.connect(self._check_mod_order_changed)
-        self._click_select_timer = QTimer(self)
-        self._click_select_timer.setSingleShot(True)
-        self._click_select_timer.setInterval(180)
-        self._click_select_timer.timeout.connect(self._flush_pending_click)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(250)
         self._refresh_timer.timeout.connect(self._refresh_now)
 
         organizer.onProfileChanged(lambda a, b: self.schedule_refresh())
@@ -184,12 +63,6 @@ class Kotor2PatcherTab(QWidget):
         organizer.modList().onModRemoved(lambda mod: self.schedule_refresh())
         organizer.modList().onModStateChanged(self._source_states_changed)
 
-        self.schedule_refresh(immediate=True)
-
-
-    def _parse_and_refresh(self):
-        if self._tree.topLevelItemCount():
-            self._write_json()
         self.schedule_refresh(immediate=True)
 
 
@@ -206,15 +79,6 @@ class Kotor2PatcherTab(QWidget):
 
     def _patcher_mod_name(self) -> str:
         return f"{PATCHER_MOD_BASE_NAME} {self._current_profile_name()}"
-
-
-    def _patcher_mod_dir(self) -> Path:
-        return Path(self._organizer.modsPath()) / self._patcher_mod_name()
-
-
-    @staticmethod
-    def _is_patcher_output_mod(mod_name: str) -> bool:
-        return mod_name == PATCHER_MOD_BASE_NAME or mod_name.startswith(f"{PATCHER_MOD_BASE_NAME} ")
 
 
     def _mo2_mod_display_name(self, mod_name: str) -> str:
@@ -266,184 +130,7 @@ class Kotor2PatcherTab(QWidget):
                 logger.debug(f"Unable to highlight MO2 mod list entries for {mod_names}: {ex}")
 
 
-    @staticmethod
-    def _patch_conflict_icon(conflict_state: str) -> QIcon:
-        resource_paths = {
-            PATCHER_CONFLICT_MIXED: ":/MO/gui/emblem_conflict_mixed",
-            PATCHER_CONFLICT_OVERWRITE: ":/MO/gui/emblem_conflict_overwrite",
-            PATCHER_CONFLICT_OVERWRITTEN: ":/MO/gui/emblem_conflict_overwritten",
-            PATCHER_CONFLICT_INFORMATIONAL: ":/MO/gui/archive_conflict_mixed",
-        }
-        return QIcon(resource_paths.get(conflict_state, ""))
-
-
-    @staticmethod
-    def _patch_conflict_sort_weight(conflict_state: str) -> int:
-        weights = {
-            PATCHER_CONFLICT_OVERWRITTEN: 1,
-            PATCHER_CONFLICT_INFORMATIONAL: 2,
-            PATCHER_CONFLICT_OVERWRITE: 3,
-            PATCHER_CONFLICT_MIXED: 4,
-        }
-        return weights.get(conflict_state, 0)
-
-
-    @staticmethod
-    def _hard_operation_conflict_keys(entry: _PatcherEntry) -> set[str]:
-        return {
-            key
-            for operation in entry.operations
-            if operation.action == "replace"
-            for key in operation.conflict_keys()
-        }
-
-
-    @staticmethod
-    def _informational_operation_conflict_keys(entry: _PatcherEntry) -> set[str]:
-        keys: set[str] = set()
-        for operation in entry.operations:
-            if operation.action not in {"install", "patch"}:
-                continue
-            target = operation.target.strip().lower()
-            if not target:
-                continue
-            keys.add(f"{operation.action}:{operation.resource_type}:{target}")
-        return keys
-
-
-    def _build_patch_conflict_states(
-        self, entries: list[_PatcherEntry]
-    ) -> dict[str, tuple[str, str]]:
-        hard_keys_by_entry = {
-            f"{entry.mod_name}::{entry.patch_name}": self._hard_operation_conflict_keys(entry)
-            for entry in entries
-        }
-        info_keys_by_entry = {
-            f"{entry.mod_name}::{entry.patch_name}": self._informational_operation_conflict_keys(entry)
-            for entry in entries
-        }
-        order_index = {f"{entry.mod_name}::{entry.patch_name}": index for index, entry in enumerate(entries)}
-        conflicts: dict[str, dict[str, set[str]]] = {
-            entry_key: {"overwrites": set(), "overwritten": set(), "same": set()}
-            for entry_key, keys in hard_keys_by_entry.items()
-            if keys
-        }
-        informational_conflicts: dict[str, set[str]] = {
-            entry_key: set()
-            for entry_key, keys in info_keys_by_entry.items()
-            if keys
-        }
-
-        for left_index, left in enumerate(entries):
-            left_key = f"{left.mod_name}::{left.patch_name}"
-            left_hard_keys = hard_keys_by_entry.get(left_key, set())
-            left_info_keys = info_keys_by_entry.get(left_key, set())
-            for right in entries[left_index + 1 :]:
-                right_key = f"{right.mod_name}::{right.patch_name}"
-                left_label = f"{left.mod_name} / {left.patch_name}"
-                right_label = f"{right.mod_name} / {right.patch_name}"
-                if left_info_keys.intersection(info_keys_by_entry.get(right_key, set())):
-                    informational_conflicts.setdefault(left_key, set()).add(right_label)
-                    informational_conflicts.setdefault(right_key, set()).add(left_label)
-
-                shared_keys = left_hard_keys.intersection(hard_keys_by_entry.get(right_key, set()))
-                if not shared_keys:
-                    continue
-
-                left_rank = (left.priority, order_index[left_key])
-                right_rank = (right.priority, order_index[right_key])
-                if left.priority == right.priority:
-                    conflicts.setdefault(left_key, {"overwrites": set(), "overwritten": set(), "same": set()})[
-                        "same"
-                    ].add(right_label)
-                    conflicts.setdefault(right_key, {"overwrites": set(), "overwritten": set(), "same": set()})[
-                        "same"
-                    ].add(left_label)
-                elif left_rank > right_rank:
-                    conflicts.setdefault(left_key, {"overwrites": set(), "overwritten": set(), "same": set()})[
-                        "overwrites"
-                    ].add(right_label)
-                    conflicts.setdefault(right_key, {"overwrites": set(), "overwritten": set(), "same": set()})[
-                        "overwritten"
-                    ].add(left_label)
-                else:
-                    conflicts.setdefault(left_key, {"overwrites": set(), "overwritten": set(), "same": set()})[
-                        "overwritten"
-                    ].add(right_label)
-                    conflicts.setdefault(right_key, {"overwrites": set(), "overwritten": set(), "same": set()})[
-                        "overwrites"
-                    ].add(left_label)
-
-        states: dict[str, tuple[str, str]] = {}
-        for entry_key, buckets in conflicts.items():
-            has_overwrites = bool(buckets["overwrites"])
-            has_overwritten = bool(buckets["overwritten"])
-            has_same = bool(buckets["same"])
-            if has_same or (has_overwrites and has_overwritten):
-                state = PATCHER_CONFLICT_MIXED
-                summary = "Patch operation conflicts overwrite and are overwritten."
-            elif has_overwrites:
-                state = PATCHER_CONFLICT_OVERWRITE
-                summary = "Patch operation conflicts overwrite lower-priority patches."
-            elif has_overwritten:
-                state = PATCHER_CONFLICT_OVERWRITTEN
-                summary = "Patch operation conflicts are overwritten by higher-priority patches."
-            else:
-                continue
-
-            lines = [summary]
-            if buckets["overwrites"]:
-                lines.append("Overwrites: " + "; ".join(sorted(buckets["overwrites"])))
-            if buckets["overwritten"]:
-                lines.append("Overwritten by: " + "; ".join(sorted(buckets["overwritten"])))
-            if buckets["same"]:
-                lines.append("Same-priority conflicts: " + "; ".join(sorted(buckets["same"])))
-            states[entry_key] = (state, "\n".join(lines))
-        for entry_key, labels in informational_conflicts.items():
-            if not labels or entry_key in states:
-                continue
-            states[entry_key] = (
-                PATCHER_CONFLICT_INFORMATIONAL,
-                "Patch operations touch the same broad targets.\nInformational overlaps: " + "; ".join(sorted(labels)),
-            )
-        return states
-
-
-    def _apply_tree_style(self):
-        self._tree.setStyleSheet(tree_row_padding_stylesheet())
-
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() in (event.Type.PaletteChange, event.Type.StyleChange):
-            self._apply_tree_style()
-            self._rebuild_tree_from_entries()
-
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._last_profile_order = tuple(self._profile_mod_order())
-        self._order_watch_timer.start()
-        if self._refresh_pending or not self._tree.topLevelItemCount():
-            self.schedule_refresh(immediate=True)
-
-
-    def hideEvent(self, event):
-        self._order_watch_timer.stop()
-        super().hideEvent(event)
-
-
-    def _check_mod_order_changed(self):
-        current_order = tuple(self._profile_mod_order())
-        if current_order == self._last_profile_order:
-            return
-        self._last_profile_order = current_order
-        self.schedule_refresh()
-
-
     def _collect_patch_entries(self, *, require_single=False) -> list[_PatcherEntry]:
-        profile = Path(self._organizer.profilePath())
-        self._json_path = profile / "tslpatch_order.json"
         mods_root = Path(self._organizer.modsPath())
         order = self._profile_mod_order()
         mod_list = self._organizer.modList()
@@ -503,7 +190,7 @@ class Kotor2PatcherTab(QWidget):
             targets.add(self._normalize_relpath(str(Path(*parts))))
         return targets | required_targets
 
-    def _resolve_vfs_file(self, target: str, active_mods=None) -> tuple[Path | None, str, str]:
+    def _resolve_vfs_file(self, target: str, active_mods) -> tuple[Path | None, str, str]:
         normalized = self._normalize_relpath(target)
         if not normalized:
             return None, "", "target='' -> not found"
@@ -515,12 +202,6 @@ class Kotor2PatcherTab(QWidget):
         trace = [f"target='{normalized}'"]
         if Path(normalized).anchor or ".." in parts:
             raise ValueError(f"Invalid patch target: {target}")
-        if active_mods is None:
-            mods = self._organizer.modList()
-            root = Path(self._organizer.modsPath())
-            active_mods = [root / name for name in reversed(self._profile_mod_order())
-                           if not self._is_patcher_output_mod(name) and mods.state(name) & mobase.ModState.ACTIVE]
-
         for mod_path in active_mods:
             if len(parts) == 1:
                 direct_candidate = mod_path / parts[0]
@@ -589,115 +270,30 @@ class Kotor2PatcherTab(QWidget):
             exe_path.write_bytes(dummy_bytes)
 
 
-    @staticmethod
-    def _remove_dummy_game_exes(patcher_dir: Path):
-        for exe_name in ("swkotor2.exe", "swkotor.exe"):
-            exe_path = patcher_dir / exe_name
-            try:
-                if exe_path.exists():
-                    os.chmod(exe_path, stat.S_IWRITE)
-                    exe_path.unlink()
-            except FileNotFoundError:
-                pass
-
-
-    def _prepare_target_dir_for_entries(
-        self,
-        target_dir: Path,
-        entries: list[_PatcherEntry],
-        target_name: str,
-        log_prefix: str = "",
-        update_runner_log: bool = True,
-        active_mods=None,
-        workspace=None,
-    ) -> str:
-        if workspace is None:
-            self._clear_patcher_mod_dir(target_dir)
-        self._ensure_dummy_game_exes(target_dir)
-
-        targets_by_entry = [
-            (entry, sorted(self._entry_vfs_targets(entry)))
-            for entry in entries
-        ]
-        total_targets = sum(len(targets) for _, targets in targets_by_entry)
-        copied = 0
-        reused = 0
-        processed = 0
-        seen_destinations: set[str] = set()
-        resolution_log: list[str] = []
-        resolution_cache: dict[str, tuple[Path | None, str, str]] = {}
-
-        for entry_index, (entry, targets) in enumerate(targets_by_entry, start=1):
+    def _prepare_entry(self, entry, output_name, active_mods, workspace):
+        targets = sorted(self._entry_vfs_targets(entry))
+        copied = reused = 0
+        log = []
+        for target in targets:
             if self._stop_patcher_requested:
-                return f"{log_prefix.rstrip()}\n\nPrepare stopped by user." if log_prefix else "Prepare stopped by user."
-
-            label = f"{entry.mod_name} / {entry.patch_name}"
-            progress = "\n".join(
-                [
-                    f"Preparing {target_name}...",
-                    f"Patch {entry_index}/{len(targets_by_entry)}: {label}",
-                    f"Targets processed: {processed}/{total_targets}",
-                    f"Files copied: {copied}",
-                ]
-            )
-            if update_runner_log:
-                self._set_runner_activity(f"Preparing {entry_index}/{len(targets_by_entry)}")
-                self._set_status_with_prefix(log_prefix, progress)
-
-            for target in targets:
-                if self._stop_patcher_requested:
-                    return f"{log_prefix.rstrip()}\n\nPrepare stopped by user." if log_prefix else "Prepare stopped by user."
-
-                normalized_target = self._normalize_relpath(target)
-                cached_result = resolution_cache.get(normalized_target)
-                if cached_result is None:
-                    cached_result = self._resolve_vfs_file(normalized_target, active_mods)
-                    resolution_cache[normalized_target] = cached_result
-                source, relative, resolution = cached_result
-                processed += 1
-                if not source or not source.exists():
-                    resolution_log.append(f"[MISS] {resolution}")
-                    module = Path(normalized_target)
-                    if module.parent == Path("modules") and module.suffix == ".mod":
-                        # HoloPatcher can construct a missing MOD from its original game resources.
-                        companions = [module.with_suffix(".rim"), module.with_name(module.stem + "_s.rim")]
-                        if self._game.gameShortName().lower() == "kotor2":
-                            companions.append(module.with_name(module.stem + "_dlg.erf"))
-                        for companion in companions:
-                            if str(companion) not in targets:
-                                targets.append(str(companion))
-                                total_targets += 1
-                    continue
-
-                destination = target_dir / relative
-                destination_key = str(destination).lower()
-                if destination_key in seen_destinations:
-                    continue
-
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                if workspace is None:
-                    shutil.copy2(source, destination)
-                    did_copy = True
-                else:
-                    did_copy = workspace.seed(relative, source)
-                seen_destinations.add(destination_key)
-                copied += int(did_copy)
-                reused += int(not did_copy)
-                action = "COPY" if did_copy else "REUSE"
-                resolution_log.append(f"[{action}] {resolution}\ncopy target='{relative}'")
-
-        return "\n".join(
-            [
-                f"Prepared {target_name}.",
-                f"Patches scanned: {len(targets_by_entry)}",
-                f"Targets processed: {processed}",
-                f"Files copied: {copied}",
-                "",
-                f"Files reused: {reused}",
-                "Resolution log:",
-                *resolution_log,
-            ]
-        )
+                return "Prepare stopped by user."
+            source, relative, resolution = self._resolve_vfs_file(target, active_mods)
+            if source is None:
+                log.append(f"[MISS] {resolution}")
+                module = Path(target)
+                if module.parent == Path("modules") and module.suffix == ".mod":
+                    companions = [module.with_suffix(".rim"), module.with_name(module.stem + "_s.rim")]
+                    if self._game.gameShortName().lower() == "kotor2":
+                        companions.append(module.with_name(module.stem + "_dlg.erf"))
+                    targets.extend(str(path) for path in companions if str(path) not in targets)
+                continue
+            did_copy = workspace.seed(relative, source)
+            copied += int(did_copy)
+            reused += int(not did_copy)
+            action = "COPY" if did_copy else "REUSE"
+            log.append(f"[{action}] {resolution}\ncopy target='{relative}'")
+        return "\n".join([f"Prepared {output_name}.", f"Targets processed: {len(targets)}",
+                          f"Files copied: {copied}", f"Files reused: {reused}", "Resolution log:", *log])
 
 
     def _set_status_text(self, text: str):
@@ -705,11 +301,6 @@ class Kotor2PatcherTab(QWidget):
         if self._runner_dialog is not None:
             self._runner_dialog.set_log_text(text)
         QApplication.processEvents()
-
-
-    def _set_status_with_prefix(self, prefix: str, text: str):
-        combined = f"{prefix.rstrip()}\n\n{text}" if prefix else text
-        self._set_status_text(combined)
 
 
     def _append_status_text(self, text: str):
@@ -810,7 +401,7 @@ class Kotor2PatcherTab(QWidget):
         self._runner_dialog.show()
         self._runner_dialog.raise_()
         self._runner_dialog.activateWindow()
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        runner.setFocus(Qt.FocusReason.OtherFocusReason)
 
 
     def _stop_patcher(self):
@@ -845,17 +436,6 @@ class Kotor2PatcherTab(QWidget):
                              or folder.name.casefold() == f"[patched] {owner['source']}".casefold()
                              or (owner.get("profile") == profile.name and folder.name.endswith(f" ({profile.name})")))):
                     yield folder, owner
-
-
-    def clear_generated_patcher_mod(self):
-        mods = self._organizer.modList()
-        for folder, _ in self._owned_outputs():
-            if mods.state(folder.name) & mobase.ModState.ACTIVE:
-                mods.setActive(folder.name, False)
-            self._clear_patcher_mod_dir(folder)
-        for name in (self._patcher_mod_name(), PATCHER_MOD_BASE_NAME):
-            if name in self._profile_mod_order() and mods.state(name) & mobase.ModState.ACTIVE:
-                mods.setActive(name, False)
 
 
     def _source_states_changed(self, changes):
@@ -969,101 +549,6 @@ class Kotor2PatcherTab(QWidget):
         return len(obsolete)
 
 
-    def _test_entry_target_dir(self, entry: _PatcherEntry) -> Path:
-        return Path(__file__).resolve().parent / "test" / self._safe_name(f"{entry.mod_name}_{entry.patch_name}")
-
-
-    def _prepare_test_entry(self, entry: _PatcherEntry) -> str:
-        self._stop_patcher_requested = False
-        test_dir = self._test_entry_target_dir(entry)
-        return self._prepare_target_dir_for_entries(
-            test_dir,
-            [entry],
-            f"test folder for {entry.mod_name} / {entry.patch_name}",
-            update_runner_log=False,
-        )
-
-
-    def _run_test_entry(self, entry: _PatcherEntry) -> str:
-        exe_path = Path(__file__).resolve().parent / "HoloPatcher.exe"
-        temp_root = Path(__file__).resolve().parent / "temp"
-        log_dir = Path(__file__).resolve().parent / "logs"
-        label = f"{entry.mod_name} / {entry.patch_name}"
-        test_dir = self._test_entry_target_dir(entry)
-
-        if not exe_path.exists():
-            return f"HoloPatcher not found:\n{exe_path}"
-
-        self._stop_patcher_requested = False
-        prepare_log = self._prepare_test_entry(entry)
-        if self._stop_patcher_requested:
-            return f"{prepare_log}\n\nRun stopped by user during prepare."
-
-        temp_root.mkdir(parents=True, exist_ok=True)
-        log_dir.mkdir(parents=True, exist_ok=True)
-
-        lines = [
-            f"=== Test Run: {label} ===",
-            "",
-            prepare_log,
-            "",
-            f"Installing into: {test_dir}",
-        ]
-
-        try:
-            temp_mod, error = self._stage_patch_for_run(entry, temp_root)
-            if temp_mod is None:
-                lines.extend(["", f"SKIPPED: {error}"])
-                return "\n".join(lines)
-
-            temp_patch = temp_mod / "tslpatchdata"
-            cmd = [
-                str(exe_path),
-                "--install",
-                "--game-dir",
-                str(test_dir),
-                "--tslpatchdata",
-                str(temp_patch),
-                "--yes",
-                "--non-interactive",
-            ]
-            returncode, live_output = self._run_holopatcher_process(cmd)
-            if live_output.strip():
-                lines.extend(["", "HoloPatcher live log:", live_output.strip()])
-
-            install_log = temp_mod / "installlog.txt"
-            if install_log.exists():
-                shutil.copy2(install_log, log_dir / f"{self._safe_name(label)}_test.txt")
-                raw_install_log = install_log.read_text(encoding="utf-8", errors="ignore").strip()
-                install_log_text, patch_error_count, patch_warning_count, patch_aborted = self._parse_install_log_summary(raw_install_log)
-                if install_log_text and not live_output.strip():
-                    lines.extend(["", "HoloPatcher log:", install_log_text])
-            else:
-                patch_error_count = 0
-                patch_warning_count = 0
-                patch_aborted = False
-
-            lines.append("")
-            if self._stop_patcher_requested:
-                lines.append("STOPPED")
-            elif patch_aborted or patch_error_count > 0:
-                lines.append("FAILED: install log reported errors")
-            elif returncode == 0:
-                status = "SUCCESS"
-                if patch_warning_count > 0:
-                    status += f" ({patch_warning_count} warning(s))"
-                lines.append(status)
-            else:
-                lines.append(f"FAILED: exit {returncode}")
-            return "\n".join(lines)
-        except Exception as exc:
-            lines.extend(["", f"ERROR: {exc}"])
-            return "\n".join(lines)
-        finally:
-            self._current_patcher_process = None
-            self._remove_tree_if_exists(temp_root)
-
-
     @staticmethod
     def _safe_name(value: str) -> str:
         return re.sub(r"[^\w\-.]+", "_", value)
@@ -1088,11 +573,9 @@ class Kotor2PatcherTab(QWidget):
 
 
     @staticmethod
-    def _parse_install_log_summary(install_log_text: str) -> tuple[str, int, int, bool]:
-        cleaned_lines: list[str] = []
+    def _parse_install_log_summary(install_log_text: str) -> tuple[int, int, bool]:
         error_count = 0
         warning_count = 0
-        aborted = False
 
         match = re.search(
             r"installation is complete with\s+(\d+)\s+errors?\s+and\s+(\d+)\s+warnings?",
@@ -1110,120 +593,32 @@ class Kotor2PatcherTab(QWidget):
             warning_count = int(warnings or result_warnings)
             error_count = int(errors or result_errors)
 
-        for line in install_log_text.splitlines():
-            stripped = line.strip()
-            lower = stripped.lower()
-            if lower.startswith("total patches:"):
-                continue
-            if "installation was aborted with errors" in lower or "importerror:" in lower:
-                aborted = True
-            cleaned_lines.append(line)
-
-        cleaned_text = "\n".join(cleaned_lines).strip()
-        return cleaned_text, error_count, warning_count, aborted
+        lower = install_log_text.lower()
+        aborted = "installation was aborted with errors" in lower or "importerror:" in lower
+        return error_count, warning_count, aborted
 
 
-    def _find_entry_patch_dir(self, entry: _PatcherEntry) -> Path | None:
-        return expand_package(entry.package)
-
-
-    def _entry_ini_path(self, entry: _PatcherEntry) -> Path | None:
-        patch_dir = self._find_entry_patch_dir(entry)
-        if patch_dir is None:
-            return None
-        ini_path = patch_dir / Path(entry.ini_short_path.replace("/", "\\"))
-        if ini_path.exists():
-            return ini_path
-        fallback = patch_dir / "changes.ini"
-        return fallback if fallback.exists() else None
-
-
-    def _entry_open_folder_path(self, entry: _PatcherEntry) -> Path | None:
-        ini_path = self._entry_ini_path(entry)
-        if ini_path is not None:
-            return ini_path.parent
-        return self._find_entry_patch_dir(entry)
-
-
-    def _entry_info_rtf_path(self, entry: _PatcherEntry) -> Path | None:
-        info = self._find_entry_patch_dir(entry) / "info.rtf"
-        return info if info.is_file() else None
-
-
-    def _entry_log_path(self, entry: _PatcherEntry) -> Path:
-        log_dir = Path(__file__).resolve().parent / "logs"
-        return log_dir / f"{self._safe_name(f'{entry.mod_name} / {entry.patch_name}')}.txt"
-
-
-    def _extract_rtf_text(self, rtf_path: Path) -> str | None:
-        if not rtf_path.exists():
-            return None
-
-        try:
-            return rtf_to_text(rtf_path.read_text(encoding="utf-8", errors="ignore"))
-        except Exception:
-            return None
-
-
-    def _stage_patch_for_run(self, entry: _PatcherEntry, temp_root: Path) -> tuple[Path | None, str]:
-        patch_dir = self._find_entry_patch_dir(entry)
-        if patch_dir is None:
-            return None, "No tslpatchdata folder found"
-
-        ini_rel = Path(entry.ini_short_path.replace("/", "\\"))
-        ini_abs = patch_dir / ini_rel
-        if not ini_abs.exists():
-            fallback = patch_dir / "changes.ini"
-            if fallback.exists():
-                ini_abs = fallback
-            else:
-                return None, f"INI not found: {entry.ini_short_path}"
-
+    def _stage_patch_for_run(self, entry, temp_root):
+        source = expand_package(entry.package)
         temp_mod = temp_root / self._safe_name(f"{entry.mod_name}_{entry.patch_name}")
         temp_patch = temp_mod / "tslpatchdata"
-        if temp_mod.exists():
-            try:
-                self._remove_tree(temp_mod)
-            except Exception as exc:
-                return None, f"Failed to clear temp folder: {exc}"
-        temp_patch.mkdir(parents=True, exist_ok=True)
-
-        ini_folder = ini_abs.parent
-        shutil.copytree(ini_folder, temp_patch, dirs_exist_ok=True)
-
+        shutil.copytree(source, temp_patch)
         info_path = temp_patch / "info.rtf"
         if not info_path.exists():
             info_path.write_text(r"{\rtf1\ansi Patcher auto-generated info.rtf}", encoding="ascii")
-
-        namespace_path = temp_patch / "namespaces.ini"
-        if namespace_path.exists():
-            try:
-                namespace_path.unlink()
-            except OSError:
-                pass
-
-        copied_ini = temp_patch / ini_abs.name
-        fixed_ini = temp_patch / "changes.ini"
-        if not copied_ini.exists():
-            return None, f"INI missing after copy: {copied_ini}"
-        if copied_ini.name.lower() != "changes.ini":
-            if fixed_ini.exists():
-                fixed_ini.unlink()
-            copied_ini.rename(fixed_ini)
-
-        return temp_mod, ""
+        (temp_patch / "namespaces.ini").unlink(missing_ok=True)
+        return temp_mod
 
 
     def _run_patcher(self):
         if self._building:
             return
         try:
-            self._entries = self._collect_patch_entries(require_single=True)
+            entries = self._collect_patch_entries(require_single=True)
         except ValueError as error:
             self._set_status_text(str(error))
             return str(error)
-        self._rebuild_tree_from_entries()
-        enabled_entries = sorted(self._entries, key=lambda entry: entry.priority)
+        enabled_entries = sorted(entries, key=lambda entry: entry.priority)
 
         exe_path = Path(__file__).resolve().parent / "HoloPatcher.exe"
         build_profile = self._organizer.profilePath()
@@ -1251,10 +646,10 @@ class Kotor2PatcherTab(QWidget):
             log_dir.mkdir(parents=True, exist_ok=True)
             patcher_dir = temp_root / ".working-game"
             patcher_dir.mkdir()
+            self._ensure_dummy_game_exes(patcher_dir)
             workspace = PatchWorkspace(patcher_dir)
 
-            lines = ["=== Patcher Run ===", ""]
-            self._append_status_text("\n".join(lines))
+            self._append_status_text("=== Patcher Run ===\n")
             failures = 0
             warning_count = 0
             error_count = 0
@@ -1266,10 +661,8 @@ class Kotor2PatcherTab(QWidget):
                     raise RuntimeError("Profile changed during patch build.")
                 entry = outputs[output]
                 if self._stop_patcher_requested:
-                    lines.append("Run stopped by user.")
                     break
                 label = f"{entry.mod_name} / {entry.patch_name}"
-                lines.append(f"[{index}/{len(enabled_entries)}] {label}")
                 self._set_runner_activity(f"Running {index}/{len(enabled_entries)}")
                 self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}")
 
@@ -1278,14 +671,7 @@ class Kotor2PatcherTab(QWidget):
                 live_output = raw_install_log = prepare_log = ""
                 status_line = "STOPPED"
                 try:
-                    temp_mod, error = self._stage_patch_for_run(entry, temp_root)
-                    if temp_mod is None:
-                        lines.append(f"  SKIPPED: {error}")
-                        failures += 1
-                        self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}\n  SKIPPED: {error}")
-                        status_line = f"SKIPPED: {error}"
-                        break
-
+                    temp_mod = self._stage_patch_for_run(entry, temp_root)
                     inputs = [root / name for name in reversed(order[:order.index(output.name)]) if name in active]
                     temp_patch = temp_mod / "tslpatchdata"
                     cmd = [
@@ -1298,8 +684,7 @@ class Kotor2PatcherTab(QWidget):
                         "--yes",
                         "--non-interactive",
                     ]
-                    prepare_log = self._prepare_target_dir_for_entries(
-                        patcher_dir, [entry], output.name, update_runner_log=False, active_mods=inputs, workspace=workspace)
+                    prepare_log = self._prepare_entry(entry, output.name, inputs, workspace)
                     workspace.finish_prepare()
                     self._append_status_text(prepare_log)
                     if self._stop_patcher_requested:
@@ -1310,14 +695,10 @@ class Kotor2PatcherTab(QWidget):
                         self._append_live_status_text,
                     )
                     install_log = temp_mod / "installlog.txt"
-                    install_log_text = ""
-                    patch_aborted = False
-                    patch_error_count = 0
-                    patch_warning_count = 0
                     if install_log.exists():
                         shutil.copy2(install_log, log_dir / f"{self._safe_name(label)}.txt")
                         raw_install_log = install_log.read_text(encoding="utf-8", errors="ignore").strip()
-                    _, patch_error_count, patch_warning_count, patch_aborted = self._parse_install_log_summary(
+                    patch_error_count, patch_warning_count, patch_aborted = self._parse_install_log_summary(
                         raw_install_log + "\n" + live_output)
                     if (returncode or patch_aborted) and not self._stop_patcher_requested:
                         patch_error_count = max(1, patch_error_count)
@@ -1327,37 +708,28 @@ class Kotor2PatcherTab(QWidget):
                         warning_mods.append(label)
                     if patch_error_count:
                         error_mods.append(label)
-                    install_log_text = raw_install_log
-                    if install_log_text and not live_output.strip():
-                        self._append_live_status_text(f"\nHoloPatcher log:\n{install_log_text}\n")
+                    if raw_install_log and not live_output.strip():
+                        self._append_live_status_text(f"\nHoloPatcher log:\n{raw_install_log}\n")
                     if self._stop_patcher_requested:
-                        lines.append("  STOPPED")
                         failures += 1
                         self._append_status_text("  STOPPED")
                         break
                     if patch_aborted or patch_error_count > 0:
-                        lines.append("  FAILED: install log reported errors")
                         failures += 1
                         status_line = "  FAILED: install log reported errors"
-                    elif returncode == 0:
+                    else:
                         if self._organizer.profilePath() != build_profile:
                             raise RuntimeError("Profile changed during patch build.")
                         workspace.publish(output)
                         if not mods.setActive(output.name, True):
                             raise RuntimeError(f"Could not activate {output.name}")
                         active.add(output.name)
-                        lines.append("  SUCCESS")
                         status_line = "  SUCCESS"
-                    else:
-                        lines.append(f"  FAILED: exit {returncode}")
-                        failures += 1
-                        status_line = f"  FAILED: exit {returncode}"
                     self._append_status_text(status_line)
                     if failures:
                         break
                 except Exception as exc:
                     status_line = f"ERROR: {exc}"
-                    lines.append(status_line)
                     failures += 1
                     self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}\n  ERROR: {exc}")
                     break
@@ -1377,8 +749,6 @@ class Kotor2PatcherTab(QWidget):
                     if output_mod is not None:
                         self._organizer.modDataChanged(output_mod)
 
-            lines.append("")
-            lines.append(f"Completed with {failures} failure(s).")
             summary_lines = [f"Completed with {failures} failure(s).", ""]
             summary_lines.append(f"Total errors: {error_count}")
             if error_mods:
@@ -1426,198 +796,10 @@ class Kotor2PatcherTab(QWidget):
             self.schedule_refresh()
 
 
-    @staticmethod
-    def _entry_key(item: QTreeWidgetItem) -> str:
-        return f"{item.text(COL_MOD)}::{item.text(COL_PATCH)}"
-
-
-    def _entry_by_key(self, entry_key: str) -> _PatcherEntry | None:
-        return next(
-            (entry for entry in self._entries if f"{entry.mod_name}::{entry.patch_name}" == entry_key),
-            None,
-        )
-
-
-    def _selected_conflict_rows(self, active_item: QTreeWidgetItem) -> list[tuple[str, str]]:
-        active_entry = self._entry_by_key(self._entry_key(active_item))
-        if active_entry is None:
-            return []
-        active_hard_keys = self._hard_operation_conflict_keys(active_entry)
-        active_info_keys = self._informational_operation_conflict_keys(active_entry)
-        if not active_hard_keys and not active_info_keys:
-            return []
-
-        conflicts: list[tuple[str, str]] = []
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            if item is active_item:
-                continue
-            entry = self._entry_by_key(self._entry_key(item))
-            if entry is None:
-                continue
-            shared_hard_keys = sorted(active_hard_keys.intersection(self._hard_operation_conflict_keys(entry)))
-            shared_info_keys = sorted(active_info_keys.intersection(self._informational_operation_conflict_keys(entry)))
-            if not shared_hard_keys and not shared_info_keys:
-                continue
-            other_label = f"{item.text(COL_MOD)} / {item.text(COL_PATCH)}"
-            details: list[str] = []
-            if shared_hard_keys:
-                details.append("Hard conflicts (replace):\n" + "\n".join(shared_hard_keys))
-            if shared_info_keys:
-                details.append("Informational overlaps (install/patch):\n" + "\n".join(shared_info_keys))
-            conflicts.append((other_label, "\n\n".join(details)))
-        return conflicts
-
-
-    def _update_conflict_overview(self, *_args):
-        if not hasattr(self, "_conflict_overview"):
-            return
-        row_colors: list[QColor | None] = []
-        selected_item = self._tree.currentItem()
-        selected_marker = tree_selected_marker_color(self._tree)
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            color_name = item.data(COL_MOD, ROLE_OVERVIEW_COLOR)
-            color = QColor(str(color_name)) if color_name else None
-            if item is selected_item:
-                color = color if color is not None else selected_marker
-            row_colors.append(color)
-        self._conflict_overview.set_row_colors(row_colors)
-
-
-    def _build_conflict_styles(self, entries: list[_PatcherEntry]) -> tuple[dict[str, QBrush], dict[str, QColor]]:
-        conflict_brushes: dict[str, QBrush] = {}
-        overview_colors: dict[str, QColor] = {}
-        if not self._active_conflict_key:
-            return conflict_brushes, overview_colors
-
-        active_entry = next(
-            (
-                entry for entry in entries
-                if f"{entry.mod_name}::{entry.patch_name}" == self._active_conflict_key
-            ),
-            None,
-        )
-        if active_entry is None:
-            return conflict_brushes, overview_colors
-
-        active_hard_keys = self._hard_operation_conflict_keys(active_entry)
-        active_info_keys = self._informational_operation_conflict_keys(active_entry)
-        if not active_hard_keys and not active_info_keys:
-            return conflict_brushes, overview_colors
-
-        priority_order = {
-            f"{entry.mod_name}::{entry.patch_name}": index
-            for index, (_original_index, entry) in enumerate(
-                sorted(enumerate(entries), key=lambda item: (item[1].priority, item[0]))
-            )
-        }
-        active_rank = priority_order.get(self._active_conflict_key)
-        if active_rank is None:
-            return conflict_brushes, overview_colors
-
-        overview_colors[self._active_conflict_key] = tree_selected_marker_color(self._tree)
-        for entry in entries:
-            entry_key = f"{entry.mod_name}::{entry.patch_name}"
-            if entry_key == self._active_conflict_key:
-                continue
-
-            has_hard_conflict = bool(active_hard_keys.intersection(self._hard_operation_conflict_keys(entry)))
-            has_info_conflict = bool(active_info_keys.intersection(self._informational_operation_conflict_keys(entry)))
-            if has_hard_conflict:
-                entry_rank = priority_order.get(entry_key)
-                if entry_rank is not None and entry_rank < active_rank:
-                    conflict_color = tree_conflict_row_color(self._tree, mo2_conflict_green(), 0.34)
-                else:
-                    conflict_color = tree_conflict_row_color(self._tree, mo2_conflict_red(), 0.34)
-                conflict_brushes[entry_key] = QBrush(conflict_color)
-                overview_colors[entry_key] = conflict_color
-            elif has_info_conflict:
-                conflict_color = tree_conflict_row_color(self._tree, mo2_archive_conflict_purple(), 0.34)
-                conflict_brushes[entry_key] = QBrush(conflict_color)
-                overview_colors[entry_key] = conflict_color
-        return conflict_brushes, overview_colors
-
-
-    def _rebuild_tree_from_entries(self):
-        conflict_brushes, overview_colors = self._build_conflict_styles(self._entries)
-        patch_conflict_states = self._build_patch_conflict_states(self._entries)
-
-        self._tree.blockSignals(True)
-        self._tree.clear()
-        for entry in self._entries:
-            item = _PatcherItem(["", entry.mod_name, entry.patch_name, entry.description, str(entry.priority)])
-            for col in range(PATCHER_TREE_COLUMN_COUNT):
-                item.setSizeHint(col, self._patcher_row_size)
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-            item.setData(COL_PRIORITY, Qt.ItemDataRole.UserRole, entry.priority)
-            item.setData(COL_MOD, ROLE_INI_PATH, entry.ini_short_path)
-            item.setData(COL_MOD, ROLE_DESTINATION, entry.destination)
-            item.setData(COL_MOD, ROLE_INSTALL_PATHS, entry.install_paths)
-            item.setData(COL_MOD, ROLE_REQUIRED, entry.required)
-            item.setData(COL_MOD, ROLE_FILES, entry.files)
-            item.setToolTip(COL_DESCRIPTION, entry.description)
-            item.setToolTip(
-                COL_DESCRIPTION,
-                entry.description if not entry.files else f"{entry.description}\n\nFiles: {entry.files}",
-            )
-            item_key = f"{entry.mod_name}::{entry.patch_name}"
-            conflict_state = patch_conflict_states.get(item_key)
-            if conflict_state:
-                state, tooltip = conflict_state
-                item.setIcon(COL_CONFLICTS, self._patch_conflict_icon(state))
-                item.setToolTip(COL_CONFLICTS, tooltip)
-                item.setData(COL_CONFLICTS, ROLE_CONFLICT_SORT, self._patch_conflict_sort_weight(state))
-            else:
-                item.setData(COL_CONFLICTS, ROLE_CONFLICT_SORT, 0)
-            brush = conflict_brushes.get(item_key)
-            overview_color = overview_colors.get(item_key)
-            item.setData(COL_MOD, ROLE_OVERVIEW_COLOR, overview_color.name() if overview_color else "")
-            if brush is not None:
-                for col in range(PATCHER_TREE_COLUMN_COUNT):
-                    item.setBackground(col, brush)
-            self._tree.addTopLevelItem(item)
-        self._tree.blockSignals(False)
-        self._tree.sortItems(self._tree.sortColumn(), self._tree.header().sortIndicatorOrder())
-        self._restore_active_selection()
-        self._update_conflict_overview()
-
-
-    def _restore_active_selection(self):
-        if not self._active_conflict_key:
-            return
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            if self._entry_key(item) == self._active_conflict_key:
-                self._tree.setCurrentItem(item)
-                return
-
-
-    def _write_json(self):
-        payload = {"patches": []}
-        for i in range(self._tree.topLevelItemCount()):
-            item = self._tree.topLevelItem(i)
-            payload["patches"].append({
-                "enabled": True,
-                "priority": int(item.text(COL_PRIORITY)) if item.text(COL_PRIORITY).isdigit() else -1,
-                "mod_name": item.text(COL_MOD),
-                "patch_name": item.text(COL_PATCH),
-                "description": item.text(COL_DESCRIPTION),
-                "ini_short_path": item.data(COL_MOD, ROLE_INI_PATH) or "",
-                "destination": item.data(COL_MOD, ROLE_DESTINATION) or "",
-                "install_paths": item.data(COL_MOD, ROLE_INSTALL_PATHS) or "",
-                "files": item.data(COL_MOD, ROLE_FILES) or "",
-                "required": item.data(COL_MOD, ROLE_REQUIRED) or "",
-            })
-        self._json_path.parent.mkdir(parents=True, exist_ok=True)
-        self._json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
     def schedule_refresh(self, immediate: bool = False):
-        self._refresh_pending = True
         if self._building:
             return
-        self._refresh_timer.start(0 if immediate else self._refresh_timer.interval())
+        self._refresh_timer.start(0 if immediate else 250)
 
 
     def refresh(self):
@@ -1636,7 +818,6 @@ class Kotor2PatcherTab(QWidget):
         progress_window.left_panel.setCurrentWidget(runner)
         runner.show()
         try:
-            self._refresh_now()
             return self._run_patcher()
         finally:
             runner.hide()
@@ -1653,94 +834,5 @@ class Kotor2PatcherTab(QWidget):
     def _refresh_now(self):
         if self._building:
             return
-        self._refresh_pending = False
-        self._last_profile_order = tuple(self._profile_mod_order())
-        self._entries = self._collect_patch_entries()
-        self._rebuild_tree_from_entries()
-        self._update_summary()
-        self._write_json()
-
-
-    def _update_summary(self):
-        total = self._tree.topLevelItemCount()
-        self._summary_label.setText(f"{total} active patch packages")
-
-
-    def _flush_pending_click(self):
-        if not self._pending_click_entry_key:
-            return
-        self._active_conflict_key = self._pending_click_entry_key
-        self._pending_click_entry_key = None
-        self._rebuild_tree_from_entries()
-
-
-    def _on_item_clicked(self, item: QTreeWidgetItem, _column: int):
-        self.highlight_mo2_mods(item.text(COL_MOD))
-        self._pending_click_entry_key = self._entry_key(item)
-        self._click_select_timer.start()
-
-
-    def _on_current_item_changed(self, item: QTreeWidgetItem | None, _previous: QTreeWidgetItem | None):
-        if item is None:
-            return
-        self.highlight_mo2_mods(item.text(COL_MOD))
-
-
-    def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int):
-        self._click_select_timer.stop()
-        self._pending_click_entry_key = None
-        self.highlight_mo2_mods(item.text(COL_MOD))
-        self._show_item_information(item)
-
-
-    def _on_tree_context_menu(self, pos: QPoint):
-        item = self._tree.itemAt(pos)
-        if item is None:
-            return
-
-        self._click_select_timer.stop()
-        self._pending_click_entry_key = None
-        entry_key = self._entry_key(item)
-        entry = next(
-            (entry for entry in self._entries if f"{entry.mod_name}::{entry.patch_name}" == entry_key),
-            None,
-        )
-        menu = QMenu(self)
-        info_action = menu.addAction("Information")
-        open_folder_action = menu.addAction("Open in Explorer")
-        if entry is None or self._entry_open_folder_path(entry) is None:
-            open_folder_action.setEnabled(False)
-        chosen_action = menu.exec(self._tree.viewport().mapToGlobal(pos))
-        if chosen_action is info_action:
-            self._show_item_information(item)
-        elif chosen_action is open_folder_action and entry is not None:
-            folder_path = self._entry_open_folder_path(entry)
-            if folder_path is not None:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder_path)))
-
-
-    def _show_item_information(self, item: QTreeWidgetItem):
-        entry_key = self._entry_key(item)
-        entry = next(
-            (entry for entry in self._entries if f"{entry.mod_name}::{entry.patch_name}" == entry_key),
-            None,
-        )
-        if entry is None:
-            return
-        info_path = self._entry_info_rtf_path(entry)
-        ini_path = self._entry_ini_path(entry)
-        log_path = self._entry_log_path(entry)
-        info_text = self._extract_rtf_text(info_path) if info_path else ""
-        ini_text = ini_path.read_text(encoding="utf-8", errors="ignore") if ini_path else ""
-        output = output_name(entry.mod_name, entry.patch_name)
-        marker = existing_output_marker(Path(self._organizer.modsPath()) / output)
-        last_run = {}
-        if marker.is_file():
-            last_run = json.loads(marker.read_text(encoding="utf-8")).get("last_run", {})
-        if last_run:
-            log_text = "\n".join([last_run["started_at"], last_run["result"], "", *last_run["log"]])
-        else:
-            log_text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.exists() else ""
-        conflict_rows = self._selected_conflict_rows(item)
-        dialog = _PatcherDetailsDialog(self, self, entry, conflict_rows, info_text, info_path, ini_text, log_text)
-        dialog.exec()
+        entries = sorted(self._collect_patch_entries(), key=lambda entry: entry.priority)
+        write_patch_order_entries(Path(self._organizer.profilePath()) / "tslpatch_order.json", entries)

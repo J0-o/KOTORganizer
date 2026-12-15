@@ -1,3 +1,6 @@
+from configparser import Error as IniError
+from zipfile import BadZipFile
+
 import hashlib
 import json
 import logging
@@ -7,7 +10,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tslpatcher_parser import TslPatcherOperation, parse_tslpatcher_ini
+from tslpatcher_parser import parse_tslpatcher_ini
 from repacker import RecipeMetadata, expand_package, read_package_metadata
 
 
@@ -26,7 +29,6 @@ class PatchEntry:
     install_paths: str
     files: str
     required: str
-    operations: tuple[TslPatcherOperation, ...]
     package: Path
     metadata: RecipeMetadata | None = None
 
@@ -120,7 +122,9 @@ def collect_patch_entries(
         source = path.parent.name
         try:
             parsed = parse_tslpatcher_ini(expand_package(path) / "changes.ini")
-        except Exception as exc:
+        except (OSError, ValueError, BadZipFile, IniError, RuntimeError) as exc:
+            if require_single:
+                raise ValueError(f"Cannot read patch package {path}: {exc}") from exc
             logger.warning("Cannot read patch package %s: %s", path, exc)
             continue
         entries.append(PatchEntry(
@@ -133,8 +137,26 @@ def collect_patch_entries(
             install_paths="; ".join(parsed.install_paths),
             files="; ".join(parsed.files),
             required="; ".join(parsed.required),
-            operations=parsed.operations,
             package=path,
             metadata=package.metadata,
         ))
     return entries
+
+
+def write_patch_order_entries(path: Path, entries: list[PatchEntry]) -> None:
+    payload = {"patches": []}
+    for entry in entries:
+        payload["patches"].append({
+            "enabled": True,
+            "priority": entry.priority,
+            "mod_name": entry.mod_name,
+            "patch_name": entry.patch_name,
+            "description": entry.description,
+            "ini_short_path": entry.ini_short_path,
+            "destination": entry.destination,
+            "install_paths": entry.install_paths,
+            "files": entry.files,
+            "required": entry.required,
+        })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

@@ -24,6 +24,11 @@ class RepackerTests(unittest.TestCase):
         path.write_bytes(text.encode("cp1252"))
         self.sources[name] = path
 
+    def test_unreadable_enabled_package_stops_build(self):
+        self.package.write_bytes(b"incomplete package")
+        with self.assertRaisesRegex(ValueError, "Test.patchdata"):
+            collect_patch_entries(self.package.parents[1], ["Test"], {"Test": True}, require_single=True)
+
     def test_package_names_and_metadata_survive_rename(self):
         self.file("changes.ini", "[Settings]\nWindowCaption=K1 Ported Alien VO Replacements\n"
                   "[GFFList]\nFile0=test.utc\n")
@@ -107,7 +112,7 @@ class RepackerTests(unittest.TestCase):
         entries = collect_patch_entries(self.package.parents[1], ["Test"], {"Test": True})
         self.assertEqual(len(entries), 1)
         self.assertEqual(collect_patch_entries(self.package.parents[1], ["Test"], {"Test": False}), [])
-        self.assertTrue(any(op.location == r"modules\area.mod" for op in entries[0].operations))
+        self.assertIn(r"modules\area.mod::guard.utc", entries[0].files.split("; "))
         self.assertEqual((expand_package(self.package) / "guard.utc").read_bytes(), b"template")
 
     def test_shared_source_and_script_includes(self):
