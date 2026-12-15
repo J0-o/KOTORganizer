@@ -154,6 +154,10 @@ class KotorInfoTab(QWidget):
             "https://github.com/vrifftech/HoloPatcher",
         ),
         (
+            "KOTOR Patch Manager",
+            "https://github.com/LaneDibello/Kotor-Patch-Manager",
+        ),
+        (
             "DeadlyScraper",
             "https://github.com/J0-o/DeadlyScraper",
         ),
