@@ -2,7 +2,7 @@ from pathlib import Path
 
 import mobase
 from PyQt6.QtCore import QCoreApplication, QFile, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, executable_hashes, game_version_label, install_release, read_manifest
 from ui_theme import mo2_conflict_red, refresh_mo2, tree_conflict_row_color
@@ -26,10 +26,11 @@ class _InstallWorker(QThread):
 
 
 class KpmTab(QWidget):
-    def __init__(self, parent, organizer, game):
+    def __init__(self, parent, organizer, game, highlight_mods):
         super().__init__(parent)
         self.organizer = organizer
         self.game = game
+        self.highlight_mods = highlight_mods
         self.run_selector = parent.findChild(QComboBox, "executablesListBox") if parent else None
         self.install = QPushButton()
         self.install.clicked.connect(self.start_install)
@@ -42,7 +43,7 @@ class KpmTab(QWidget):
         self.tree.customContextMenuRequested.connect(self.patch_menu)
         self.tree.setRootIsDecorated(False)
         self.tree.setItemsExpandable(False)
-        self.tree.setHeaderLabels(["Patch", "Source mod", "Version", "Author", "File"])
+        self.tree.setHeaderLabels(["Patch", "Mod", "Priority"])
         self.tree.setColumnWidth(0, 240)
         self.tree.setColumnWidth(1, 250)
         self.empty = QLabel("No enabled mods contain root-level .kpatch files.")
@@ -54,6 +55,13 @@ class KpmTab(QWidget):
         layout.addLayout(toolbar)
         layout.addWidget(self.empty)
         layout.addWidget(self.tree)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setAccessibleName("Patch manifest details")
+        self.details.setPlaceholderText("Select a patch to see its manifest details.")
+        self.details.setFixedHeight(self.details.fontMetrics().lineSpacing() * 5 + 12)
+        layout.addWidget(self.details)
+        self.tree.currentItemChanged.connect(self.show_selection)
         self.worker = _InstallWorker(self)
         self.worker.result.connect(self.status.setText)
         self.worker.installed.connect(self.install_finished)
@@ -109,6 +117,23 @@ class KpmTab(QWidget):
         super().showEvent(event)
         self.refresh()
 
+    def hideEvent(self, event):
+        self.highlight_mods()
+        super().hideEvent(event)
+
+    def show_selection(self):
+        row = self.tree.currentItem()
+        if row is None:
+            self.details.clear()
+        else:
+            role = Qt.ItemDataRole.UserRole
+            self.details.setPlainText("\n".join(filter(None, (row.data(1, role), row.data(2, role)))))
+        if self.isVisible():
+            if row is None:
+                self.highlight_mods()
+            else:
+                self.highlight_mods(row.text(1))
+
     def update_button(self):
         installed = (kpm_directory() / LAUNCHER).is_file()
         self.install.setText("Update KOTOR Patch Manager" if installed else "Install KOTOR Patch Manager")
@@ -125,6 +150,8 @@ class KpmTab(QWidget):
         self.worker.start()
 
     def refresh(self):
+        current = self.tree.currentItem()
+        selected = current.data(0, Qt.ItemDataRole.UserRole) if current else None
         self.tree.clear()
         mods = self.organizer.modList()
         executable = Path(self.game.gameDirectory().absoluteFilePath(self.game.binaryName()))
@@ -139,33 +166,40 @@ class KpmTab(QWidget):
                 continue
             for path in sorted(Path(mod.absolutePath()).glob("*.kpatch*")):
                 if path.name.casefold().endswith((".kpatch", ".kpatch.mohidden")) and path.is_file():
-                    manifest_version = self.add_patch(name, path, executable.name, hashes, conflict_color)
+                    row, manifest_version = self.add_patch(name, mods.priority(name), path, executable.name, hashes, conflict_color)
                     version = version or manifest_version
+                    if str(path) == selected:
+                        self.tree.setCurrentItem(row)
         fallback = "Unrecognized version" if hashes else "Executable unavailable"
         self.game_version.setText(version or f"{executable.name} · {fallback}")
         self.game_version.setToolTip(str(executable))
         self.update_winners()
+        self.show_selection()
         self.empty.setVisible(self.tree.topLevelItemCount() == 0)
 
-    def add_patch(self, name, path, exe_name, hashes, conflict_color):
+    def add_patch(self, name, priority, path, exe_name, hashes, conflict_color):
         hidden = path.suffix.casefold() == ".mohidden"
         filename = path.stem if hidden else path.name
         title = Path(filename).stem
-        row = QTreeWidgetItem([title, name, "", "", filename])
+        row = QTreeWidgetItem([title, name, str(priority)])
         row.setData(0, Qt.ItemDataRole.UserRole, str(path))
         row.setCheckState(0, Qt.CheckState.Unchecked if hidden else Qt.CheckState.Checked)
         unsupported = False
         matched_version = ""
+        details = []
         try:
             manifest = read_manifest(path)
             patch = manifest["patch"]
             row.setText(0, str(patch.get("name") or title))
-            row.setText(2, str(patch.get("version", "")))
-            row.setText(3, str(patch.get("author", "")))
+            for key in ("version", "author"):
+                if patch.get(key):
+                    details.append(f"{key.title()}: {patch[key]}")
             tooltip = str(patch.get("description") or "").strip()
             versions = patch.get("supported_versions", {})
             if not isinstance(versions, dict):
                 raise ValueError("Invalid supported_versions table")
+            if versions:
+                details.append("Supported versions: " + ", ".join(versions))
             if not versions:
                 reason = "This patch lists no supported executable versions."
                 unsupported = True
@@ -181,12 +215,14 @@ class KpmTab(QWidget):
         except Exception as error:
             tooltip = f"Manifest error: {error}"
             row.setText(0, f"{title} (unreadable manifest)")
+        details.append(tooltip)
+        row.setData(2, Qt.ItemDataRole.UserRole, "\n".join(filter(None, details)))
         for column in range(row.columnCount()):
             row.setToolTip(column, tooltip)
             if unsupported:
                 row.setBackground(column, conflict_color)
         self.tree.addTopLevelItem(row)
-        return matched_version
+        return row, matched_version
 
     def patch_menu(self, position):
         row = self.tree.itemAt(position)
@@ -222,7 +258,7 @@ class KpmTab(QWidget):
                 winner = winners.setdefault(label.casefold(), row.text(1))
                 if winner != row.text(1):
                     label += f" (overridden by {winner})"
-            row.setText(4, label)
+            row.setData(1, Qt.ItemDataRole.UserRole, f"File: {label}")
 
     def toggle_patch(self, row, column):
         if column != 0 or row.parent() is not None:
@@ -244,4 +280,5 @@ class KpmTab(QWidget):
         with QSignalBlocker(self.tree):
             row.setData(0, Qt.ItemDataRole.UserRole, str(destination))
             self.update_winners()
+        self.show_selection()
         refresh_mo2(self.organizer, self)
