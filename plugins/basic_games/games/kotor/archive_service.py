@@ -24,8 +24,8 @@ class ArchiveService:
         self._downloads_path = downloads_path
         self._cache_path = cache_path
 
-    def prepare_tslrcm_archives_for_validation(self, kson: dict):
-        mods = kson.get("mods", [])
+    def prepare_tslrcm_archives_for_validation(self, kbuild: dict):
+        mods = kbuild.get("mods", [])
         if not isinstance(mods, list):
             return
         for mod in mods:
@@ -40,7 +40,7 @@ class ArchiveService:
                 logger.warning(f"[KOTOR2 Sync] TSLRCM pre-validation conversion failed for {archive_name}: {exc}")
 
     def validate_mod(self, mod: dict, hash_cache: dict[Path, str] | None = None) -> dict:
-        mod_name = self.kson_mod_name(mod)
+        mod_name = self.kbuild_mod_name(mod)
         archive_name = self.display_archive_name(mod)
         expected_hash = str(mod.get("archive_xxh3") or "").strip().lower()
         if not archive_name:
@@ -55,7 +55,7 @@ class ArchiveService:
                 "Blank archive_name means this is a valid empty mod.",
             )
         if not expected_hash:
-            return self._result("skipped", "Skipped", mod_name, archive_name, expected_hash, None, "", "No archive hash in KSON.")
+            return self._result("skipped", "Skipped", mod_name, archive_name, expected_hash, None, "", "No archive hash in KBuild.")
 
         first_mismatch = None
         named_archive_paths = self.resolve_named_archive_paths(self.expected_archive_name(mod))
@@ -91,7 +91,7 @@ class ArchiveService:
         hash_cache: dict[Path, str] | None = None,
         allow_content_hash: bool = False,
     ) -> dict:
-        mod_name = self.kson_mod_name(mod)
+        mod_name = self.kbuild_mod_name(mod)
         archive_name = self.display_archive_name(mod)
         expected_hash = str(mod.get("archive_xxh3") or "").strip().lower()
         if hash_cache is not None:
@@ -127,7 +127,7 @@ class ArchiveService:
             expected_hash,
             archive_path,
             actual_hash,
-            "Archive name did not match the KSON archive name, and archive hash did not match.",
+            "Archive name did not match the KBuild archive name, and archive hash did not match.",
         )
 
     def resolve_archive_path_for_mod(self, mod: dict, hash_cache: dict[Path, str] | None = None) -> Path | None:
@@ -254,13 +254,13 @@ class ArchiveService:
             if extra:
                 details.append(f"extra {len(extra)} file(s)")
             suffix = f" ({', '.join(details)})" if details else ""
-            return False, f"Archive hash does not match, and archive contents differ from KSON{suffix}."
+            return False, f"Archive hash does not match, and archive contents differ from KBuild{suffix}."
 
         mismatches = sorted(path for path in expected_paths if expected_by_path[path] != actual_by_path[path])
         if mismatches:
-            return False, f"Archive hash does not match, and {len(mismatches)} archived file hash(es) differ from KSON."
+            return False, f"Archive hash does not match, and {len(mismatches)} archived file hash(es) differ from KBuild."
 
-        return True, "Archive hash mismatched, but all archived file hashes match the KSON contents."
+        return True, "Archive hash mismatched, but all archived file hashes match the KBuild contents."
 
     def archive_member_hashes(self, archive_path: Path) -> tuple[dict[str, str], str]:
         with tempfile.TemporaryDirectory(prefix="kotorganizer_archive_hash_") as temp_dir:
@@ -489,7 +489,7 @@ class ArchiveService:
         return bool(extra)
 
     @staticmethod
-    def kson_mod_name(mod) -> str:
+    def kbuild_mod_name(mod) -> str:
         if isinstance(mod, dict):
             name = mod.get("mod_name") or mod.get("name") or mod.get("Mod Name")
             return str(name).strip() if name else ""
@@ -498,8 +498,8 @@ class ArchiveService:
         return ""
 
     @staticmethod
-    def _kson_mod_name(mod) -> str:
-        return ArchiveService.kson_mod_name(mod)
+    def _kbuild_mod_name(mod) -> str:
+        return ArchiveService.kbuild_mod_name(mod)
 
     @staticmethod
     def is_tslrcm_installer_path(path: Path) -> bool:

@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from archive_service import ArchiveService
-from kson_io import load_kson
-from kson_metadata import category_catalog, restore_metadata
-from kson_patchdata import restore_package
+from kbuild_io import load_kbuild
+from kbuild_metadata import category_catalog, restore_metadata
+from kbuild_patchdata import restore_package
 from patcher_entries import collect_patch_entries, write_patch_order_entries
 
 
@@ -21,8 +21,8 @@ class SyncInstallResult:
     pending_categories: dict[str, list[str]] = field(default_factory=dict)
 
 
-def install_kson_build(
-    kson_path: Path,
+def install_kbuild(
+    kbuild_path: Path,
     downloads_path: Path,
     mods_path: Path,
     profile_path: Path,
@@ -31,7 +31,7 @@ def install_kson_build(
     categories_path=None,
     mods_cleared=None,
 ) -> SyncInstallResult:
-    payload = load_kson(kson_path)
+    payload = load_kbuild(kbuild_path)
     if not isinstance(payload.get("mods"), list):
         raise ValueError("Build is missing its mod list.")
     mods = sorted(
@@ -210,7 +210,7 @@ def _install_mod(mod: dict, downloads_path: Path, mods_path: Path, warnings: lis
             warnings.append(f"{mod_name}: failed to extract archive: {archive_path.name}")
             return [], None
         if progress:
-            progress(index, total, mod_name, "Applying KSON actions")
+            progress(index, total, mod_name, "Applying KBuild actions")
         _apply_actions(mod, extract_path, mod_path, warnings)
         if "patchdata" in mod:
             if any(p.suffix.casefold() == ".patchdata" and p.is_file() for p in mod_path.iterdir()):

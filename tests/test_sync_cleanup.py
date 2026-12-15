@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/basic_games/games/kotor"))
-from sync_installer import install_kson_build
+from sync_installer import install_kbuild
 
 
 class SyncCleanupTests(unittest.TestCase):
@@ -15,9 +15,9 @@ class SyncCleanupTests(unittest.TestCase):
             existing = root / "mods" / "Existing"
             existing.mkdir(parents=True)
             for payload in ({}, {"mods": [{}]}):
-                with self.subTest(payload=payload), patch("sync_installer.load_kson", return_value=payload):
+                with self.subTest(payload=payload), patch("sync_installer.load_kbuild", return_value=payload):
                     with self.assertRaises(ValueError):
-                        install_kson_build(root / "build.kbuild", root, existing.parent, root / "profile")
+                        install_kbuild(root / "build.kbuild", root, existing.parent, root / "profile")
                     self.assertTrue(existing.is_dir())
 
     def test_clear_before_install_and_rollback(self):
@@ -42,9 +42,9 @@ class SyncCleanupTests(unittest.TestCase):
                 if outcome == "missing archive":
                     incoming.update(archive_name="absent.zip", mo2_metadata={})
                 payload = {"mods": [incoming, {"mod_name": "[No Delete] Replace"}]}
-                with patch("sync_installer.load_kson", return_value=payload):
+                with patch("sync_installer.load_kbuild", return_value=payload):
                     def sync():
-                        return install_kson_build(root / "build.kbuild", root, mods, profile,
+                        return install_kbuild(root / "build.kbuild", root, mods, profile,
                                                   mods_cleared=cleared,
                                                   cancelled=lambda: outcome == "cancel" and bool(clear_calls))
                     if outcome == "complete":

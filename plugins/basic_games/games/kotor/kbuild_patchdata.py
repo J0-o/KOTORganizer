@@ -1,4 +1,4 @@
-﻿"""KSON instructions for reconstructing the members of a repacked TSLPatcher ZIP."""
+﻿"""KBuild instructions for reconstructing the members of a repacked TSLPatcher ZIP."""
 import base64
 import difflib
 import shutil

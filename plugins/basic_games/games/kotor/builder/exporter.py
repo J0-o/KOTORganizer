@@ -8,9 +8,9 @@ from pathlib import Path
 from archive_service import ArchiveService
 from hash_utils import file_hash as _file_hash
 from hash_utils import file_hashes as _file_hashes
-from kson_io import write_kson
-from kson_metadata import category_catalog, export_metadata
-from kson_patchdata import package_recipe
+from kbuild_io import write_kbuild
+from kbuild_metadata import category_catalog, export_metadata
+from kbuild_patchdata import package_recipe
 
 
 TEXT_EXTENSIONS = {".ini", ".cfg", ".txt"}
@@ -158,7 +158,7 @@ def _write_build(path, payload, warnings, progress):
     if progress:
         total = len(payload["mods"])
         progress(total, total, "Writing output", str(path))
-    return write_kson(path, payload, images)
+    return write_kbuild(path, payload, images)
 
 
 

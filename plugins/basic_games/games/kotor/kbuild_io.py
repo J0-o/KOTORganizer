@@ -20,7 +20,7 @@ def _require_build_name(path: Path):
         raise ValueError(f"Expected a {BUILD_SUFFIX} file: {path.name}")
 
 
-def load_kson(path: Path) -> dict:
+def load_kbuild(path: Path) -> dict:
     _require_build_name(path)
     with path.open("rb") as stream:
         signature = stream.read(len(_SEVEN_ZIP_SIGNATURE))
@@ -34,14 +34,14 @@ def load_kson(path: Path) -> dict:
         return _decode_json(archive.extract_entry(files[0].index), files[0].path)
 
 
-def load_kson_bytes(data: bytes, source_name: str) -> dict:
+def load_kbuild_bytes(data: bytes, source_name: str) -> dict:
     _require_build_name(Path(source_name))
     if not data.startswith(_SEVEN_ZIP_SIGNATURE):
         return _decode_json(data, source_name)
-    with tempfile.TemporaryDirectory(prefix="kotorganizer_kson_read_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="kotorganizer_kbuild_read_") as temp_dir:
         path = Path(temp_dir) / Path(source_name).name
         path.write_bytes(data)
-        return load_kson(path)
+        return load_kbuild(path)
 
 
 def load_build_slides(path: Path, mods: list[dict]):
@@ -73,10 +73,10 @@ def load_build_slides(path: Path, mods: list[dict]):
         return slides
 
 
-def write_kson(path: Path, payload: dict, images=None) -> Path:
+def write_kbuild(path: Path, payload: dict, images=None) -> Path:
     output_path = path.with_suffix(BUILD_SUFFIX)
     temp_output_path = output_path.with_name(f"{output_path.name}.tmp")
-    with tempfile.TemporaryDirectory(prefix="kotorganizer_kson_write_") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="kotorganizer_kbuild_write_") as temp_dir:
         json_path = Path(temp_dir) / f"{output_path.stem}.json"
         json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         entries = [ArchiveEntryInput.from_path(json_path)]

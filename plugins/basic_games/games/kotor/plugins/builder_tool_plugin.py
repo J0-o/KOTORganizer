@@ -29,7 +29,7 @@ class KotorBuilderToolPlugin(mobase.IPluginTool, mobase.IPlugin):
         return "J"
 
     def description(self):
-        return "Open the standalone KOTOR KSON builder window."
+        return "Open the standalone KOTOR Builder window."
 
     def tooltip(self):
         return self.description()

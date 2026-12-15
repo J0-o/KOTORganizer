@@ -2201,7 +2201,7 @@ class KotorBuilderWindow(QWidget):
             "Mod-build URL(s):",
             *(entry.urls or ["(no URLs found)"]),
             "",
-            "To include this in a KSON build, install the mod in MO2 or choose this build entry as a manual match on an installed mod row.",
+            "To include this in a KBuild, install the mod in MO2 or choose this build entry as a manual match on an installed mod row.",
             "",
             f"Build source: {self._full_build_url()}",
         ]

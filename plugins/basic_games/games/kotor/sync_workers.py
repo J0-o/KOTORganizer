@@ -11,15 +11,15 @@ from urllib.request import Request, urlopen
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from archive_service import ArchiveService
-from kson_io import BUILD_SUFFIX, load_build_slides, load_kson, load_kson_bytes
-from sync_installer import install_kson_build
+from kbuild_io import BUILD_SUFFIX, load_build_slides, load_kbuild, load_kbuild_bytes
+from sync_installer import install_kbuild
 
 
 _FIXED_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 
 
 
-def _kson_version_text_from_name(name: str) -> str:
+def _kbuild_version_text_from_name(name: str) -> str:
     match = re.search(r"(\d{8})[_-]?(\d{6})", Path(name).stem)
     if not match:
         return "unknown"
@@ -42,8 +42,8 @@ class _FetchWorker(QObject):
         game_name: str,
         repo: str,
         timeout: int,
-        selected_kson_name: str = "",
-        known_kson_names: list[str] | None = None,
+        selected_kbuild_name: str = "",
+        known_kbuild_names: list[str] | None = None,
     ):
         super().__init__()
         self._cache_path = cache_path
@@ -51,8 +51,8 @@ class _FetchWorker(QObject):
         self._game_name = game_name
         self._repo = repo
         self._timeout = timeout
-        self._selected_kson_name = selected_kson_name
-        self._known_kson_names = set(known_kson_names or [])
+        self._selected_kbuild_name = selected_kbuild_name
+        self._known_kbuild_names = set(known_kbuild_names or [])
 
 
     def run(self):
@@ -60,7 +60,7 @@ class _FetchWorker(QObject):
         remote_sources: dict[str, str] = {}
         self._cache_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            for _remote_kson, remote_data, source_url, remote_name in self._download_ksons():
+            for _remote_kbuild, remote_data, source_url, remote_name in self._download_kbuilds():
                 remote_path = self._cache_path.parent / remote_name
                 remote_path.write_bytes(remote_data)
                 remote_sources[remote_name] = source_url
@@ -68,21 +68,21 @@ class _FetchWorker(QObject):
             errors.append(str(exc))
 
         try:
-            selected_name = self._selected_kson_name_after_fetch(remote_sources)
-            selected_path, kson = self._latest_local_kson(selected_name)
+            selected_name = self._selected_kbuild_name_after_fetch(remote_sources)
+            selected_path, kbuild = self._latest_local_kbuild(selected_name)
             source_url = remote_sources.get(selected_path.name, "")
             if source_url:
-                kson["_source_url"] = source_url
-                kson["_fetched_at"] = datetime.now(timezone.utc).isoformat()
-            kson["_selected_kson_name"] = selected_path.name
-            self._cache_path.write_text(json.dumps(kson, indent=2), encoding="utf-8")
-            available_ksons = self._available_local_ksons()
-            mod_count = len([mod for mod in kson.get("mods", []) if ArchiveService.kson_mod_name(mod)])
+                kbuild["_source_url"] = source_url
+                kbuild["_fetched_at"] = datetime.now(timezone.utc).isoformat()
+            kbuild["_selected_kson_name"] = selected_path.name
+            self._cache_path.write_text(json.dumps(kbuild, indent=2), encoding="utf-8")
+            available_kbuilds = self._available_local_kbuilds()
+            mod_count = len([mod for mod in kbuild.get("mods", []) if ArchiveService.kbuild_mod_name(mod)])
             details = [
-                f"Loaded {mod_count} mods for {kson.get('game') or self._build_key}.",
-                f"KSON version: {_kson_version_text_from_name(selected_path.name)}",
-                f"Selected KSON: {selected_path}",
-                f"Source URL: {kson.get('_source_url') or '(local file)'}",
+                f"Loaded {mod_count} mods for {kbuild.get('game') or self._build_key}.",
+                f"KBuild version: {_kbuild_version_text_from_name(selected_path.name)}",
+                f"Selected KBuild: {selected_path}",
+                f"Source URL: {kbuild.get('_source_url') or '(local file)'}",
                 f"Cache file: {self._cache_path}",
             ]
             if errors:
@@ -90,8 +90,8 @@ class _FetchWorker(QObject):
             self.finished.emit(
                 {
                     "selected_path": str(selected_path),
-                    "kson": kson,
-                    "available_ksons": available_ksons,
+                    "kbuild": kbuild,
+                    "available_kbuilds": available_kbuilds,
                     "mod_count": mod_count,
                     "details": "\n".join(details),
                     "warnings": errors,
@@ -101,31 +101,31 @@ class _FetchWorker(QObject):
             self.failed.emit(str(exc), errors)
 
 
-    def _selected_kson_name_after_fetch(self, remote_sources: dict[str, str]) -> str:
-        selected_name = self._selected_kson_name
+    def _selected_kbuild_name_after_fetch(self, remote_sources: dict[str, str]) -> str:
+        selected_name = self._selected_kbuild_name
         if not remote_sources:
             return selected_name
-        newest_remote = max(remote_sources, key=self._kson_sort_key)
+        newest_remote = max(remote_sources, key=self._kbuild_sort_key)
         if (
-            newest_remote not in self._known_kson_names
-            and self._kson_sort_key(newest_remote) > self._kson_sort_key(selected_name)
+            newest_remote not in self._known_kbuild_names
+            and self._kbuild_sort_key(newest_remote) > self._kbuild_sort_key(selected_name)
         ):
             return newest_remote
         return selected_name
 
 
-    def _download_ksons(self) -> list[tuple[dict, bytes, str, str]]:
+    def _download_kbuilds(self) -> list[tuple[dict, bytes, str, str]]:
         errors: list[str] = []
         for branch in ("main", "master"):
             try:
                 downloads: list[tuple[dict, bytes, str, str]] = []
-                for source_url, file_name in self._latest_kson_raw_urls(branch):
+                for source_url, file_name in self._latest_kbuild_raw_urls(branch):
                     try:
                         data = self._download_bytes(source_url)
-                        kson = load_kson_bytes(data, file_name)
-                        mods = kson.get("mods", [])
-                        if isinstance(mods, list) and any(ArchiveService.kson_mod_name(mod) for mod in mods):
-                            downloads.append((kson, data, source_url, file_name))
+                        kbuild = load_kbuild_bytes(data, file_name)
+                        mods = kbuild.get("mods", [])
+                        if isinstance(mods, list) and any(ArchiveService.kbuild_mod_name(mod) for mod in mods):
+                            downloads.append((kbuild, data, source_url, file_name))
                         else:
                             errors.append(f"{source_url} -> no mod entries found")
                     except Exception as exc:
@@ -134,49 +134,49 @@ class _FetchWorker(QObject):
                     return downloads
             except Exception as exc:
                 errors.append(f"{self._repo}/{branch} -> {exc}")
-        raise RuntimeError("Unable to fetch a usable KSON manifest.\n\n" + "\n".join(errors))
+        raise RuntimeError("Unable to fetch a usable KBuild manifest.\n\n" + "\n".join(errors))
 
 
-    def _latest_kson_raw_urls(self, branch: str) -> list[tuple[str, str]]:
+    def _latest_kbuild_raw_urls(self, branch: str) -> list[tuple[str, str]]:
         tree_url = f"https://api.github.com/repos/{self._repo}/git/trees/{branch}?recursive=1"
         payload = json.loads(self._download_text(tree_url))
         files = [
             str(item.get("path", ""))
             for item in payload.get("tree", [])
-            if item.get("type") == "blob" and self._is_game_kson_path(str(item.get("path", "")))
+            if item.get("type") == "blob" and self._is_game_kbuild_path(str(item.get("path", "")))
         ]
         if not files:
             raise RuntimeError(f"No {self._build_key} build files (.kbuild) found on {branch}.")
-        latest = sorted(files, key=self._kson_sort_key, reverse=True)[:3]
+        latest = sorted(files, key=self._kbuild_sort_key, reverse=True)[:3]
         return [
             (f"https://raw.githubusercontent.com/{self._repo}/{branch}/{quote(path)}", Path(path).name)
             for path in latest
         ]
 
 
-    def _available_local_ksons(self) -> list[str]:
+    def _available_local_kbuilds(self) -> list[str]:
         candidates = [
             path.name
             for path in self._cache_path.parent.glob("*")
-            if path.is_file() and path.name != self._cache_path.name and self._is_game_kson_path(path.name)
+            if path.is_file() and path.name != self._cache_path.name and self._is_game_kbuild_path(path.name)
         ]
-        return sorted(candidates, key=self._kson_sort_key, reverse=True)[:3]
+        return sorted(candidates, key=self._kbuild_sort_key, reverse=True)[:3]
 
 
-    def _latest_local_kson(self, selected_name: str = "") -> tuple[Path, dict]:
+    def _latest_local_kbuild(self, selected_name: str = "") -> tuple[Path, dict]:
         candidates = []
         for path in self._cache_path.parent.glob("*"):
             if not path.is_file() or path.name == self._cache_path.name:
                 continue
-            if self._is_game_kson_path(path.name):
+            if self._is_game_kbuild_path(path.name):
                 candidates.append(path)
         if not candidates and self._cache_path.exists():
             candidates.append(self._cache_path)
         if not candidates:
-            raise RuntimeError(f"No local {self._build_key} KSON files are available.")
+            raise RuntimeError(f"No local {self._build_key} .kbuild files are available.")
 
         errors: list[str] = []
-        ordered = sorted(candidates, key=lambda item: self._kson_sort_key(item.name), reverse=True)
+        ordered = sorted(candidates, key=lambda item: self._kbuild_sort_key(item.name), reverse=True)
         if selected_name:
             selected = next((path for path in ordered if path.name == selected_name), None)
             if selected is not None:
@@ -184,14 +184,14 @@ class _FetchWorker(QObject):
                 ordered.insert(0, selected)
         for path in ordered:
             try:
-                kson = load_kson(path)
-                mods = kson.get("mods", [])
-                if isinstance(mods, list) and any(ArchiveService.kson_mod_name(mod) for mod in mods):
-                    return path, kson
+                kbuild = load_kbuild(path)
+                mods = kbuild.get("mods", [])
+                if isinstance(mods, list) and any(ArchiveService.kbuild_mod_name(mod) for mod in mods):
+                    return path, kbuild
                 errors.append(f"{path.name}: no mod entries found")
             except Exception as exc:
                 errors.append(f"{path.name}: {exc}")
-        raise RuntimeError("No usable local KSON files are available.\n\n" + "\n".join(errors))
+        raise RuntimeError("No usable local .kbuild files are available.\n\n" + "\n".join(errors))
 
 
     def _download_text(self, url: str) -> str:
@@ -213,7 +213,7 @@ class _FetchWorker(QObject):
             raise RuntimeError(str(exc)) from exc
 
 
-    def _is_game_kson_path(self, path: str) -> bool:
+    def _is_game_kbuild_path(self, path: str) -> bool:
         name = Path(path).name.lower()
         if not name.endswith(BUILD_SUFFIX):
             return False
@@ -223,7 +223,7 @@ class _FetchWorker(QObject):
 
 
     @staticmethod
-    def _kson_sort_key(path: str) -> tuple[str, str]:
+    def _kbuild_sort_key(path: str) -> tuple[str, str]:
         name = Path(path).stem.lower()
         match = re.search(r"(\d{8}[_-]?\d{6})", name)
         timestamp = match.group(1).replace("_", "").replace("-", "") if match else ""
@@ -237,9 +237,9 @@ class _SyncWorker(QObject):
     failed = pyqtSignal(str)
 
 
-    def __init__(self, kson_path: Path, downloads_path: Path, mods_path: Path, profile_path: Path, categories_path: Path):
+    def __init__(self, kbuild_path: Path, downloads_path: Path, mods_path: Path, profile_path: Path, categories_path: Path):
         super().__init__()
-        self._kson_path = kson_path
+        self._kbuild_path = kbuild_path
         self._downloads_path = downloads_path
         self._mods_path = mods_path
         self._profile_path = profile_path
@@ -255,14 +255,14 @@ class _SyncWorker(QObject):
         try:
             preview_warning = ""
             try:
-                manifest = load_kson(self._kson_path)
+                manifest = load_kbuild(self._kbuild_path)
                 selected = manifest.get("_selected_kson_name", "")
                 if selected and Path(selected).name == selected and selected.lower().endswith(BUILD_SUFFIX):
                     self.slides_ready.emit(load_build_slides(self._profile_path / selected, manifest.get("mods", [])))
             except Exception as exc:
                 preview_warning = f"Slideshow unavailable: {exc}"
-            result = install_kson_build(
-                self._kson_path,
+            result = install_kbuild(
+                self._kbuild_path,
                 self._downloads_path,
                 self._mods_path,
                 self._profile_path,
@@ -284,11 +284,11 @@ class _ValidationWorker(QObject):
     failed = pyqtSignal(str)
 
 
-    def __init__(self, cache_path: Path, downloads_path: Path, kson: dict, row_specs: list[dict]):
+    def __init__(self, cache_path: Path, downloads_path: Path, kbuild: dict, row_specs: list[dict]):
         super().__init__()
         self._cache_path = cache_path
         self._downloads_path = downloads_path
-        self._kson = kson
+        self._kbuild = kbuild
         self._row_specs = row_specs
         self._cancel_requested = False
 
@@ -300,13 +300,13 @@ class _ValidationWorker(QObject):
     def run(self):
         try:
             runner = ArchiveService(self._downloads_path, self._cache_path)
-            runner.prepare_tslrcm_archives_for_validation(self._kson)
+            runner.prepare_tslrcm_archives_for_validation(self._kbuild)
 
             mods_by_name: dict[str, list[dict]] = {}
-            for mod in self._kson.get("mods", []):
+            for mod in self._kbuild.get("mods", []):
                 if not isinstance(mod, dict):
                     continue
-                mod_name = runner.kson_mod_name(mod)
+                mod_name = runner.kbuild_mod_name(mod)
                 if mod_name:
                     mods_by_name.setdefault(mod_name, []).append(mod)
 
@@ -331,7 +331,7 @@ class _ValidationWorker(QObject):
                         "",
                         None,
                         "",
-                        "No matching KSON mod entry was found for this row.",
+                        "No matching KBuild mod entry was found for this row.",
                     )
                 else:
                     result = runner.validate_mod(mod, hash_cache=hash_cache)

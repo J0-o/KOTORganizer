@@ -1,4 +1,4 @@
-﻿"""Round-trip checks for repacked KSON mods and portable MO2 metadata."""
+﻿"""Round-trip checks for repacked KBuild mods and portable MO2 metadata."""
 import sys
 import tempfile
 import unittest
@@ -7,11 +7,11 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/basic_games/games/kotor"))
 from hash_utils import xxh3_bytes
-from kson_metadata import export_metadata, restore_metadata
-from kson_patchdata import package_recipe, rebuild_package
+from kbuild_metadata import export_metadata, restore_metadata
+from kbuild_patchdata import package_recipe, rebuild_package
 
 
-class KsonRepackTests(unittest.TestCase):
+class KBuildRepackTests(unittest.TestCase):
     def test_package_round_trip(self):
         source = b"[Settings]\r\n; caf\xe9\r\n[InstallList]\r\nFile0=loose.tga\r\n[GFFList]\r\nFile0=a.utc"
         original = source.replace(b"[InstallList]\r\nFile0=loose.tga\r\n", b"")
