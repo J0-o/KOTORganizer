@@ -33,8 +33,10 @@ def install_kson_build(
     mods_cleared=None,
 ) -> SyncInstallResult:
     payload = load_kson(kson_path)
+    if not isinstance(payload.get("mods"), list):
+        raise ValueError("Build is missing its mod list.")
     mods = sorted(
-        [mod for mod in payload.get("mods", []) if not _truthy(mod.get("_sync_skip", False))],
+        [mod for mod in payload["mods"] if not _truthy(mod.get("_sync_skip", False))],
         key=lambda item: int(item.get("priority", 0) or 0),
     )
     warnings: list[str] = []
@@ -47,7 +49,7 @@ def install_kson_build(
     incoming = set()
     for mod in mods:
         name = str(mod.get("mod_name") or "").strip()
-        if name and (Path(name).name != name or name in {".", ".."} or name.casefold() in incoming):
+        if not name or Path(name).name != name or name in {".", ".."} or name.casefold() in incoming:
             raise ValueError(f"Invalid or duplicate mod folder: {name}")
         incoming.add(name.casefold())
     if cancelled and cancelled():
@@ -77,8 +79,6 @@ def install_kson_build(
                 if cancelled and cancelled():
                     raise RuntimeError("Sync stopped.")
                 mod_name = str(mod.get("mod_name") or "").strip()
-                if not mod_name:
-                    continue
                 if progress:
                     progress(index, total, mod_name, "Preparing mod folder")
                 pending, archive_path = _install_mod(mod, downloads_path, staged, warnings, progress, index, total, catalog)

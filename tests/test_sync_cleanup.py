@@ -9,6 +9,17 @@ from sync_installer import install_kson_build
 
 
 class SyncCleanupTests(unittest.TestCase):
+    def test_malformed_build_leaves_installed_mods_in_place(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            existing = root / "mods" / "Existing"
+            existing.mkdir(parents=True)
+            for payload in ({}, {"mods": [{}]}):
+                with self.subTest(payload=payload), patch("sync_installer.load_kson", return_value=payload):
+                    with self.assertRaises(ValueError):
+                        install_kson_build(root / "build.kbuild", root, existing.parent, root / "profile")
+                    self.assertTrue(existing.is_dir())
+
     def test_clear_before_install_and_rollback(self):
         for outcome in ("complete", "cancel", "missing archive"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temp:
