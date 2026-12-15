@@ -275,14 +275,6 @@ class Kotor2TextureTab(QWidget):
         self._refresh_now(force=True)
 
 
-    def run_unhide_all_and_auto_fix_after_sync(self):
-        self._refresh_now(force=True)
-        self._unhide_all()
-        self._refresh_now(force=True)
-        self._auto_fix()
-        self._refresh_now(force=True)
-
-
     def run_unhide_all_for_build(self):
         self._refresh_now(force=True)
         self._unhide_all()

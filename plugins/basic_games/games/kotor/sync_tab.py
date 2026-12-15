@@ -1902,21 +1902,6 @@ class Kotor2SyncTab(QWidget):
         return self._game.gameShortName().lower()
 
 
-    def _nexus_game_id(self) -> str:
-        game_name = self._nexus_game_name()
-        if game_name == "kotor":
-            return "234"
-        if game_name == "kotor2":
-            return "198"
-        try:
-            value = self._game.gameNexusID()
-            if value:
-                return str(value)
-        except Exception:
-            pass
-        return "234" if self._build_key() == "kotor" else "198"
-
-
     @staticmethod
     def _nexus_mod_id(url: str) -> str:
         match = re.search(r"/mods/(\d+)", url)

@@ -1,4 +1,5 @@
 from pathlib import Path
+from zipfile import BadZipFile
 
 import mobase
 from PyQt6.QtCore import QCoreApplication, QFile, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
@@ -218,7 +219,7 @@ class KpmTab(QWidget):
                 reason = ""
                 matched_version = next(key for key, digest in versions.items() if str(digest).lower() in hashes)
             tooltip = "\n\n".join(filter(None, (tooltip, reason)))
-        except Exception as error:
+        except (OSError, BadZipFile, KeyError, ValueError, RuntimeError) as error:
             tooltip = f"Manifest error: {error}"
             row.setText(0, f"{title} (unreadable manifest)")
         details.append(tooltip)
