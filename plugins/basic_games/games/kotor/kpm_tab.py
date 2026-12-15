@@ -7,6 +7,8 @@ from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, 
 from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, executable_hashes, game_version_label, install_release, read_manifest
 from ui_theme import mo2_conflict_red, refresh_mo2, tree_conflict_row_color
 
+MANIFEST_DETAILS_ROLE = Qt.ItemDataRole.UserRole + 1
+
 
 def kpm_directory():
     return Path(QCoreApplication.applicationDirPath()) / "tools" / "KPM"
@@ -43,7 +45,7 @@ class KpmTab(QWidget):
         self.tree.customContextMenuRequested.connect(self.patch_menu)
         self.tree.setRootIsDecorated(False)
         self.tree.setItemsExpandable(False)
-        self.tree.setHeaderLabels(["Patch", "Mod", "Priority"])
+        self.tree.setHeaderLabels(["Patch", "Mod"])
         self.tree.setColumnWidth(0, 240)
         self.tree.setColumnWidth(1, 250)
         self.empty = QLabel("No enabled mods contain root-level .kpatch files.")
@@ -131,7 +133,7 @@ class KpmTab(QWidget):
             self.details.clear()
         else:
             role = Qt.ItemDataRole.UserRole
-            self.details.setPlainText("\n".join(filter(None, (row.data(1, role), row.data(2, role)))))
+            self.details.setPlainText("\n".join(filter(None, (row.data(1, role), row.data(0, MANIFEST_DETAILS_ROLE)))))
         if self.isVisible():
             if row is None:
                 self.highlight_mods()
@@ -170,7 +172,7 @@ class KpmTab(QWidget):
                 continue
             for path in sorted(Path(mod.absolutePath()).glob("*.kpatch*")):
                 if path.name.casefold().endswith((".kpatch", ".kpatch.mohidden")) and path.is_file():
-                    row, manifest_version = self.add_patch(name, mods.priority(name), path, executable.name, hashes, conflict_color)
+                    row, manifest_version = self.add_patch(name, path, executable.name, hashes, conflict_color)
                     version = version or manifest_version
                     if str(path) == selected:
                         self.tree.setCurrentItem(row)
@@ -181,11 +183,11 @@ class KpmTab(QWidget):
         self.show_selection()
         self.empty.setVisible(self.tree.topLevelItemCount() == 0)
 
-    def add_patch(self, name, priority, path, exe_name, hashes, conflict_color):
+    def add_patch(self, name, path, exe_name, hashes, conflict_color):
         hidden = path.suffix.casefold() == ".mohidden"
         filename = path.stem if hidden else path.name
         title = Path(filename).stem
-        row = QTreeWidgetItem([title, name, str(priority)])
+        row = QTreeWidgetItem([title, name])
         row.setData(0, Qt.ItemDataRole.UserRole, str(path))
         row.setCheckState(0, Qt.CheckState.Unchecked if hidden else Qt.CheckState.Checked)
         unsupported = False
@@ -220,7 +222,7 @@ class KpmTab(QWidget):
             tooltip = f"Manifest error: {error}"
             row.setText(0, f"{title} (unreadable manifest)")
         details.append(tooltip)
-        row.setData(2, Qt.ItemDataRole.UserRole, "\n".join(filter(None, details)))
+        row.setData(0, MANIFEST_DETAILS_ROLE, "\n".join(filter(None, details)))
         for column in range(row.columnCount()):
             row.setToolTip(column, tooltip)
             if unsupported:
