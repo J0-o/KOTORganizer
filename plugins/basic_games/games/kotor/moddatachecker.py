@@ -22,7 +22,7 @@ from basic_games.basic_features import BasicModDataChecker, GlobPatterns
 from basic_games.basic_features.utils import is_directory
 from patcher_entries import is_output_marker
 
-MOD_OPTIONS = "mod options"
+KPM_CONFIG_DIRS = {"mod options", "commands"}
 
 
 def _is_root_game_file(name):
@@ -33,14 +33,14 @@ def _is_root_game_file(name):
 class KotorModDataCheckerBase(BasicModDataChecker):
     _valid_map = {
         "override": (
-            ".2da", ".are", ".bik", ".dlg", ".dds", ".fac", ".git",
+            ".2da", ".are", ".bik", ".dlg", ".dds", ".fac", ".git", ".gui",
             ".ifo", ".jrl", ".lip", ".lyt", ".mdl", ".mdx", ".mp3",
             ".ncs", ".nss", ".ssf", ".tga", ".tpc", ".txi", ".utc",
             ".utd", ".ute", ".uti", ".utm", ".utp", ".uts", ".utt",
             ".utw", ".wav", ".wok",
         ),
         "movies": (".bik",),
-        MOD_OPTIONS: (),
+        **dict.fromkeys(KPM_CONFIG_DIRS, ()),
         "data": (".bif",),
         "lips": (".mod",),
         "modules": (".erf", ".rim", ".mod"),
@@ -70,7 +70,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         for entry in list(node):
             if is_directory(entry):
                 yield entry
-                if entry.name().casefold() != MOD_OPTIONS:
+                if entry.name().casefold() not in KPM_CONFIG_DIRS:
                     yield from self._iter_dirs(entry)
 
 
@@ -233,7 +233,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         sources = {}
 
         def collect(node, prefix):
-            if prefix and node.name().casefold() == MOD_OPTIONS:
+            if prefix and node.name().casefold() in KPM_CONFIG_DIRS:
                 sources[prefix] = node
                 return
             if any(self._is_valid_mod_file(entry) for entry in node):
@@ -268,7 +268,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                     else:
                         yield child, destination
 
-            if node != filetree and node.name().casefold() == MOD_OPTIONS:
+            if node != filetree and node.name().casefold() in KPM_CONFIG_DIRS:
                 yield from option_files(node, node.name())
                 return
             for child in node:
@@ -417,7 +417,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
             return None
 
-        if len(valid_dirs) == 1 and valid_dirs[0].name().casefold() == MOD_OPTIONS:
+        if len(valid_dirs) == 1 and valid_dirs[0].name().casefold() in KPM_CONFIG_DIRS:
             output = filetree.createOrphanTree()
             output.copy(valid_dirs[0], valid_dirs[0].name())
             return output

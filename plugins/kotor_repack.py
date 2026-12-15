@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabe
 _shared = Path(__file__).resolve().parent / "basic_games" / "games" / "kotor"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
-from moddatachecker import KotorModDataCheckerBase, MOD_OPTIONS
+from moddatachecker import KotorModDataCheckerBase, KPM_CONFIG_DIRS
 from patcher_entries import is_output_marker
 from patch_targets import recipe_targets
 from rtf_reader import rtf_to_text
@@ -88,11 +88,11 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     loose_only = not inis
     kpm_labels = {label for label, files in loose.items()
                   if label.casefold().endswith(".kpatch") and PureWindowsPath(label).name in files}
-    extras = kpm_labels | {label for label in loose if PureWindowsPath(label).name.casefold() == MOD_OPTIONS}
+    extras = kpm_labels | {label for label in loose if PureWindowsPath(label).name.casefold() in KPM_CONFIG_DIRS}
     mixed_extras = bool(extras) and not loose_only
     message = QLabel("Check the loose-file choices to install. Drag them into order. If two choices supply the same file, "
                      "the lower choice wins." if loose_only else
-                     "Check the KPM patches or mod options folders to install. You can also check one other archive part. "
+                     "Check the KPM patches or configuration folders to install. You can also check one other archive part. "
                      "Select a row to preview it." if mixed_extras else
                      "This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
                      "so mod priority controls conflicts. Edits that need the patcher are saved in a "
@@ -258,6 +258,12 @@ def choose_add_only_files(parent, conflicts):
 
 
 def source_groups(tree, checker, loose_only=False):
+    # KPM 0.8.2 ships these configurations directly beside the patch's GUI assets.
+    config_destinations = {
+        "modoptions additional files": "mod options",
+        "expandedvanillaoptions additional files": "mod options",
+        "snake additional files": "commands",
+    }
     patches = {}
     loose = {}
     for name, entry in archive_files(tree):
@@ -265,7 +271,7 @@ def source_groups(tree, checker, loose_only=False):
         folders = [s.casefold() for s in parts[:-1]]
         if "__macosx" in folders or parts[-1].startswith("._"):
             continue
-        options = folders.index(MOD_OPTIONS) if MOD_OPTIONS in folders else None
+        options = next((i for i, folder in enumerate(folders) if folder in KPM_CONFIG_DIRS), None)
         if options is not None and "tslpatchdata" not in folders[:options]:
             if not any(checker._is_ignored_source_dir_name(s) for s in folders[:options]):
                 group = "/".join(parts[:options + 1])
@@ -273,6 +279,11 @@ def source_groups(tree, checker, loose_only=False):
         elif "tslpatchdata" in folders:
             end = folders.index("tslpatchdata") + 1
             patches.setdefault("/".join(parts[:end]), {})["/".join(parts[end:])] = entry
+        elif (folders and folders[-1] in config_destinations and parts[-1].casefold().endswith(".toml")
+              and not any(checker._is_ignored_source_dir_name(s) for s in folders)):
+            group = "/".join(parts[:-1])
+            destination = f"{config_destinations[folders[-1]]}/{parts[-1]}"
+            loose.setdefault(group, {})[destination] = entry
         elif not any(checker._is_ignored_source_dir_name(s) for s in folders) and checker._is_valid_mod_file(entry):
             game = next((i for i, part in enumerate(folders) if part in checker._valid_map), None)
             if game is None:
