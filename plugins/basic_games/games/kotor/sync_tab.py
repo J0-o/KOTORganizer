@@ -60,14 +60,14 @@ logger = logging.getLogger("mobase")
 
 
 def _log_info(message: str):
-    logger.info(f"[KOTOR2 Sync] {message}")
+    logger.info(f"[KOTOR Sync] {message}")
 
 
 def _log_warning(message: str):
     cleaned = " ".join(str(message).split())
     if len(cleaned) > 500:
         cleaned = f"{cleaned[:497]}..."
-    logger.warning(f"[KOTOR2 Sync] {cleaned}")
+    logger.warning(f"[KOTOR Sync] {cleaned}")
 
 
 
@@ -99,7 +99,7 @@ class _DeadlyStreamVersionWorker(QObject):
         self.finished.emit(result)
 
 
-class Kotor2SyncTab(QWidget):
+class KotorSyncTab(QWidget):
     _FETCH_TIMEOUT_SECONDS = 20
     _DOWNLOAD_QUEUE_DELAY_MS = 3000
     _NEXUS_START_TIMEOUT_SECONDS = 15
@@ -1473,11 +1473,11 @@ class Kotor2SyncTab(QWidget):
         if waiting:
             QTimer.singleShot(500, lambda: self._run_post_sync_steps(waiting, retries - 1))
             return
-        patcher_tab = getattr(self._game, "_patcher_tab", None)
-        run_after_sync = getattr(patcher_tab, "run_after_sync", None)
+        patcher_controller = getattr(self._game, "_patcher_controller", None)
+        run_after_sync = getattr(patcher_controller, "run_after_sync", None)
         if not callable(run_after_sync):
             self._progress_window.finish("Sync complete — patcher unavailable")
-            _log_warning("Patcher tab is not available after sync.")
+            _log_warning("Patcher is unavailable after sync.")
             self._sync_busy = False
             self._update_sync_button_state()
             self._refresh_related_tabs()
@@ -1549,7 +1549,7 @@ class Kotor2SyncTab(QWidget):
 
 
     def _refresh_related_tabs(self):
-        for attr_name in ("_patcher_tab", "_texture_tab"):
+        for attr_name in ("_patcher_controller", "_texture_tab"):
             tab = getattr(self._game, attr_name, None)
             refresh = getattr(tab, "refresh", None)
             if callable(refresh):

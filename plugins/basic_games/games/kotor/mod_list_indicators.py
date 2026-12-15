@@ -4,7 +4,7 @@ from pathlib import Path
 import mobase
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from texture_tab import Kotor2TextureTab
+from texture_tab import KotorTextureTab
 
 
 class ModListIndicators(QObject):
@@ -58,11 +58,11 @@ class ModListIndicators(QObject):
                 indicators[name] = {"package": "Patch source: " + ", ".join(packages)}
             override = folder / "Override"
             if name in active and override.is_dir():
-                Kotor2TextureTab._scan_root_for_winners(name, override, winners)
+                KotorTextureTab._scan_root_for_winners(name, override, winners)
             yield
         game_override = Path(self.game.overrideDirectory().absolutePath())
         if game_override.is_dir():
-            Kotor2TextureTab._scan_root_for_winners(None, game_override, winners)
+            KotorTextureTab._scan_root_for_winners(None, game_override, winners)
 
         conflicts = {}
         for path, (tga_mod, tga_path) in sorted(winners.items()):

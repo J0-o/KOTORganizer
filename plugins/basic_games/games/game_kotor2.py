@@ -28,7 +28,7 @@ from basic_games.basic_features import (
 )
 from import_probe import KOTOR2_IMPORT_PROBE
 from shared_game import KotorGameMixin, KotorModDataCheckerBase
-from saves_tab import Kotor2SaveGame, parse_kotor2_save_metadata
+from saves_tab import KotorSaveGame, parse_kotor_save_metadata
 
 logger = logging.getLogger("mobase")
 logger.info(
@@ -46,7 +46,7 @@ class StarWarsKotor2Game(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
         BasicGame.__init__(self)
         mobase.IPluginFileMapper.__init__(self)
         self._texture_tab = None
-        self._patcher_tab = None
+        self._patcher_controller = None
         self._sync_tab = None
         self._info_tab = None
         self._platform_logged = False
@@ -77,7 +77,7 @@ class StarWarsKotor2Game(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
         self._organizer = organizer
 
         self._register_feature(BasicLocalSavegames(self))
-        self._register_feature(BasicGameSaveGameInfo(Kotor2SaveGame, parse_kotor2_save_metadata))
+        self._register_feature(BasicGameSaveGameInfo(KotorSaveGame, parse_kotor_save_metadata))
         self._register_feature(Kotor2ModDataChecker())
         organizer.onUserInterfaceInitialized(self._init_custom_tabs)
         organizer.onAboutToRun(self._before_run)
@@ -119,7 +119,7 @@ class StarWarsKotor2Game(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
         root = Path(folder.absolutePath())
         for sub in root.iterdir():
             if sub.is_dir() and any(f.suffix == ".sav" for f in sub.iterdir()):
-                saves.append(Kotor2SaveGame(sub))
+                saves.append(KotorSaveGame(sub))
         return saves
 
 

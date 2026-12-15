@@ -8,12 +8,12 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 from info_tab import KotorInfoTab
 from kpm import EXECUTABLE_TITLE, LAUNCHER
 from kpm_tab import KpmTab, kpm_directory
-from moddatachecker import KotorModDataCheckerBase, KPM_CONFIG_DIRS
-from patcher_tab import Kotor2PatcherTab
+from mod_data_checker import KotorModDataCheckerBase, KPM_CONFIG_DIRS
+from patcher_controller import PatcherController
 from patchdata_tab import PatchDataTab
 from patcher_entries import LEGACY_OUTPUT_MARKER
-from sync_tab import Kotor2SyncTab
-from texture_tab import Kotor2TextureTab
+from sync_tab import KotorSyncTab
+from texture_tab import KotorTextureTab
 
 
 
@@ -222,7 +222,7 @@ class KotorGameMixin:
             if self._texture_tab is not None:
                 major_errors = self._texture_tab.major_error_count()
             else:
-                major_errors = Kotor2TextureTab.count_major_errors_for_game(self)
+                major_errors = KotorTextureTab.count_major_errors_for_game(self)
         except Exception as exc:
             self._logger.info(f"[{self._log_prefix}] Texture warning check failed: {exc}")
             return True
@@ -312,18 +312,18 @@ class KotorGameMixin:
             insert_index = saves_index
 
         if textures_index is None:
-            self._texture_tab = Kotor2TextureTab(main_window, self._organizer, self)
+            self._texture_tab = KotorTextureTab(main_window, self._organizer, self)
             tab_widget.insertTab(insert_index, self._texture_tab, "Textures")
             textures_index = insert_index
 
-        if self._patcher_tab is None:
-            self._patcher_tab = Kotor2PatcherTab(main_window, self._organizer, self)
-            self._patcher_tab.hide()
+        if self._patcher_controller is None:
+            self._patcher_controller = PatcherController(main_window, self._organizer, self)
+            self._patcher_controller.hide()
 
         package_index = next((i for i in range(tab_widget.count())
                               if tab_widget.tabText(i) == "Patch Data"), None)
         if package_index is None:
-            self._patchdata_tab = PatchDataTab(main_window, self._organizer, self._patcher_tab)
+            self._patchdata_tab = PatchDataTab(main_window, self._organizer, self._patcher_controller)
             package_index = tab_widget.insertTab(textures_index + 1, self._patchdata_tab, "Patch Data")
 
         sync_index = None
@@ -332,7 +332,7 @@ class KotorGameMixin:
                 sync_index = i
                 break
         if sync_index is None:
-            self._sync_tab = Kotor2SyncTab(main_window, self._organizer, self)
+            self._sync_tab = KotorSyncTab(main_window, self._organizer, self)
             tab_widget.insertTab(package_index + 1, self._sync_tab, "Sync")
             sync_index = package_index + 1
 
@@ -345,5 +345,5 @@ class KotorGameMixin:
             self._info_tab = KotorInfoTab(main_window, self._organizer, self)
             tab_widget.insertTab(sync_index + 1, self._info_tab, "Info")
         if not any(tab_widget.tabText(i) == "KPM" for i in range(tab_widget.count())):
-            self._kpm_tab = KpmTab(main_window, self._organizer, self, self._patcher_tab.highlight_mo2_mods)
+            self._kpm_tab = KpmTab(main_window, self._organizer, self, self._patcher_controller.highlight_mo2_mods)
             tab_widget.insertTab(package_index + 1, self._kpm_tab, "KPM")

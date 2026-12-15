@@ -86,7 +86,7 @@ class _TextureItem(QTreeWidgetItem):
 
 
 
-class Kotor2TextureTab(QWidget):
+class KotorTextureTab(QWidget):
     _EXTENSIONS = {".tga", ".tpc", ".txi", ".dds"}
     _WEIGHT_NONE = 0
     _WEIGHT_HIDDEN = 1
@@ -204,7 +204,7 @@ class Kotor2TextureTab(QWidget):
 
     def refresh(self):
         self.schedule_refresh(immediate=True)
-        patcher = getattr(self._game, "_patcher_tab", None)
+        patcher = getattr(self._game, "_patcher_controller", None)
         if patcher is not None:
             patcher.mod_indicators.refresh()
 
@@ -509,7 +509,7 @@ class Kotor2TextureTab(QWidget):
                 return
             path.rename(new_path)
         except Exception as e:
-            logger.warning(f"[KOTOR2] Failed to toggle hidden state for {path}: {e}")
+            logger.warning(f"[KOTOR Textures] Failed to toggle hidden state for {path}: {e}")
         finally:
             self.refresh()
 
@@ -560,13 +560,13 @@ class Kotor2TextureTab(QWidget):
                     hidden_count += 1
                 except Exception as e:
                     failed_paths.add(path)
-                    logger.warning(f"[KOTOR2] Failed to auto-hide {path}: {e}")
+                    logger.warning(f"[KOTOR Textures] Failed to auto-hide {path}: {e}")
 
             if not changed:
                 break
 
         self.refresh()
-        message = f"[KOTOR2 Textures] Auto Fix complete: {hidden_count} hidden, {len(failed_paths)} failed."
+        message = f"[KOTOR Textures] Auto Fix complete: {hidden_count} hidden, {len(failed_paths)} failed."
         if failed_paths:
             logger.warning(message)
         else:
@@ -593,9 +593,9 @@ class Kotor2TextureTab(QWidget):
                 unhidden_count += 1
             except Exception as e:
                 failed_count += 1
-                logger.warning(f"[KOTOR2] Failed to unhide {path}: {e}")
+                logger.warning(f"[KOTOR Textures] Failed to unhide {path}: {e}")
         self.refresh()
-        message = f"[KOTOR2 Textures] Restore complete: {unhidden_count} restored, {failed_count} failed."
+        message = f"[KOTOR Textures] Restore complete: {unhidden_count} restored, {failed_count} failed."
         if failed_count:
             logger.warning(message)
         else:

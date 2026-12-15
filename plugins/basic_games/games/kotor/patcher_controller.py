@@ -19,7 +19,7 @@ from patcher_entries import PatchEntry as _PatcherEntry
 from patcher_entries import collect_patch_entries, write_patch_order_entries
 from patcher_entries import existing_output_marker, is_output_marker, output_name, write_output_marker
 from patch_workspace import PatchWorkspace
-from modlist_indicators import ModListIndicators
+from mod_list_indicators import ModListIndicators
 from patch_targets import patch_changes
 from repacker import expand_package
 from ui_theme import refresh_mo2
@@ -28,12 +28,12 @@ logger = logging.getLogger("mobase")
 PATCHER_MOD_BASE_NAME = "[ PATCHER FILES ]"
 PATCHER_CATEGORY_NAME = "[ PATCHER ]"
 
-from patcher_delegates import _ModListContainsFileDelegate, _ModListScrollbarMarkerOverlay
+from mod_list_delegates import _ModListContainsFileDelegate, _ModListScrollbarMarkerOverlay
 from patcher_dialogs import _PatcherRunnerDialog
 
 
 
-class Kotor2PatcherTab(QWidget):
+class PatcherController(QWidget):
 
     def __init__(self, parent: QWidget | None, organizer: mobase.IOrganizer, game):
         super().__init__(parent)
@@ -766,19 +766,19 @@ class Kotor2PatcherTab(QWidget):
             self._append_status_text("\n".join(summary_lines))
             if self._stop_patcher_requested:
                 logger.warning(
-                    f"[KOTOR2 Patcher] Run stopped manually: {failures} failure(s), "
+                    f"[KOTOR Patcher] Run stopped manually: {failures} failure(s), "
                     f"{error_count} error(s), {warning_count} warning(s)."
                 )
                 return "Patching stopped"
             elif failures:
                 logger.warning(
-                    f"[KOTOR2 Patcher] Run finished with {failures} failure(s), "
+                    f"[KOTOR Patcher] Run finished with {failures} failure(s), "
                     f"{error_count} error(s), and {warning_count} warning(s)."
                 )
                 return f"Patching finished with {failures} failure(s)"
             else:
                 logger.info(
-                    f"[KOTOR2 Patcher] Run succeeded: {len(enabled_entries)} patch(es), "
+                    f"[KOTOR Patcher] Run succeeded: {len(enabled_entries)} patch(es), "
                     f"{error_count} error(s), {warning_count} warning(s)."
                 )
         except Exception as exc:

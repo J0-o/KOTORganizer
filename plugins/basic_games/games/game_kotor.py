@@ -28,7 +28,7 @@ from basic_games.basic_features import (
 )
 from import_probe import KOTOR2_IMPORT_PROBE
 from shared_game import KotorGameMixin, KotorModDataCheckerBase
-from saves_tab import Kotor2SaveGame as KotorSaveGame, parse_kotor2_save_metadata as parse_kotor_save_metadata
+from saves_tab import KotorSaveGame, parse_kotor_save_metadata
 
 logger = logging.getLogger("mobase")
 logger.info(
@@ -48,7 +48,7 @@ class StarWarsKotorGame(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
         BasicGame.__init__(self)
         mobase.IPluginFileMapper.__init__(self)
         self._texture_tab = None
-        self._patcher_tab = None
+        self._patcher_controller = None
         self._sync_tab = None
         self._info_tab = None
         self._platform_logged = False

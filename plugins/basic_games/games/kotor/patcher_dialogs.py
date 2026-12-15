@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushB
 
 class _PatcherRunnerDialog(QDialog):
 
-    def __init__(self, parent: QWidget | None, owner: "Kotor2PatcherTab"):
+    def __init__(self, parent: QWidget | None, owner: "PatcherController"):
         super().__init__(parent)
         self._owner = owner
         self.setWindowTitle("Patcher")
