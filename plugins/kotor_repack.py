@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabe
 _shared = Path(__file__).resolve().parent / "basic_games" / "games" / "kotor"
 if str(_shared) not in sys.path:
     sys.path.insert(0, str(_shared))
-from moddatachecker import KotorModDataCheckerBase
+from moddatachecker import KotorModDataCheckerBase, MOD_OPTIONS
 from patcher_entries import is_output_marker
 from patch_targets import recipe_targets
 from rtf_reader import rtf_to_text
@@ -88,11 +88,12 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     loose_only = not inis
     kpm_labels = {label for label, files in loose.items()
                   if label.casefold().endswith(".kpatch") and PureWindowsPath(label).name in files}
-    mixed_kpm = bool(kpm_labels) and not loose_only
+    extras = kpm_labels | {label for label in loose if PureWindowsPath(label).name.casefold() == MOD_OPTIONS}
+    mixed_extras = bool(extras) and not loose_only
     message = QLabel("Check the loose-file choices to install. Drag them into order. If two choices supply the same file, "
                      "the lower choice wins." if loose_only else
-                     "Check any KPM patches to install. You can also check one other archive part. "
-                     "Select a row to preview it." if mixed_kpm else
+                     "Check the KPM patches or mod options folders to install. You can also check one other archive part. "
+                     "Select a row to preview it." if mixed_extras else
                      "This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
                      "so mod priority controls conflicts. Edits that need the patcher are saved in a "
                      ".patchdata package for the Patch Data tab.\n\n"
@@ -157,7 +158,7 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
         item.setData(Qt.ItemDataRole.UserRole, label)
         if label in kpm_labels:
             item.setToolTip(label)
-        if loose_only or mixed_kpm:
+        if loose_only or mixed_extras:
             item.setCheckState(Qt.CheckState.Checked if len(choices) == 1 else Qt.CheckState.Unchecked)
         if option:
             item.setToolTip(option.description)
@@ -173,7 +174,7 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
 
     def update_selection():
         selected = listing.selectedItems()
-        ok.setEnabled(bool(checked_folders() if loose_only or mixed_kpm else selected))
+        ok.setEnabled(bool(checked_folders() if loose_only or mixed_extras else selected))
         folder, option = ("", None)
         if selected:
             folder, option = (selected[0].data(Qt.ItemDataRole.UserRole), None) if loose_only else choices[listing.row(selected[0])][1:]
@@ -204,12 +205,12 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     listing.itemSelectionChanged.connect(update_selection)
     if loose_only:
         listing.itemChanged.connect(lambda _: ok.setEnabled(bool(checked_folders())))
-    elif mixed_kpm:
+    elif mixed_extras:
         def check_part(item):
-            if item.checkState() == Qt.CheckState.Checked and item.data(Qt.ItemDataRole.UserRole) not in kpm_labels:
+            if item.checkState() == Qt.CheckState.Checked and item.data(Qt.ItemDataRole.UserRole) not in extras:
                 for row in range(listing.count()):
                     other = listing.item(row)
-                    if other is not item and other.data(Qt.ItemDataRole.UserRole) not in kpm_labels:
+                    if other is not item and other.data(Qt.ItemDataRole.UserRole) not in extras:
                         other.setCheckState(Qt.CheckState.Unchecked)
             ok.setEnabled(bool(checked_folders()))
         listing.itemChanged.connect(check_part)
@@ -222,7 +223,7 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     if dialog.exec():
         if loose_only:
             return None, checked_folders()
-        if mixed_kpm:
+        if mixed_extras:
             checked = checked_folders()
             part = next((choice for choice in choices if choice[0] in checked and choice[2] is not None), None)
             return part, [label for label in checked if label in loose]
@@ -264,7 +265,12 @@ def source_groups(tree, checker, loose_only=False):
         folders = [s.casefold() for s in parts[:-1]]
         if "__macosx" in folders or parts[-1].startswith("._"):
             continue
-        if "tslpatchdata" in folders:
+        options = folders.index(MOD_OPTIONS) if MOD_OPTIONS in folders else None
+        if options is not None and "tslpatchdata" not in folders[:options]:
+            if not any(checker._is_ignored_source_dir_name(s) for s in folders[:options]):
+                group = "/".join(parts[:options + 1])
+                loose.setdefault(group, {})["/".join(parts[options:])] = entry
+        elif "tslpatchdata" in folders:
             end = folders.index("tslpatchdata") + 1
             patches.setdefault("/".join(parts[:end]), {})["/".join(parts[end:])] = entry
         elif not any(checker._is_ignored_source_dir_name(s) for s in folders) and checker._is_valid_mod_file(entry):

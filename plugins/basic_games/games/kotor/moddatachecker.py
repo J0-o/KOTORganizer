@@ -22,6 +22,8 @@ from basic_games.basic_features import BasicModDataChecker, GlobPatterns
 from basic_games.basic_features.utils import is_directory
 from patcher_entries import is_output_marker
 
+MOD_OPTIONS = "mod options"
+
 
 def _is_root_game_file(name):
     return name.lower() == "dialog.tlk" or name.lower().endswith(".kpatch")
@@ -38,6 +40,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
             ".utw", ".wav", ".wok",
         ),
         "movies": (".bik",),
+        MOD_OPTIONS: (),
         "data": (".bif",),
         "lips": (".mod",),
         "modules": (".erf", ".rim", ".mod"),
@@ -67,7 +70,8 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         for entry in list(node):
             if is_directory(entry):
                 yield entry
-                yield from self._iter_dirs(entry)
+                if entry.name().casefold() != MOD_OPTIONS:
+                    yield from self._iter_dirs(entry)
 
 
     def _find_dirs_named(self, node, name_lower: str):
@@ -229,6 +233,9 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         sources = {}
 
         def collect(node, prefix):
+            if prefix and node.name().casefold() == MOD_OPTIONS:
+                sources[prefix] = node
+                return
             if any(self._is_valid_mod_file(entry) for entry in node):
                 label = prefix or "(root)"
                 if label in sources:
@@ -253,6 +260,17 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         valid_dirs = [node for node in loose_mapping.values() if node != filetree]
 
         def _iter_valid_loose_moves(node):
+            def option_files(directory, prefix):
+                for child in directory:
+                    destination = f"{prefix}/{child.name()}"
+                    if is_directory(child):
+                        yield from option_files(child, destination)
+                    else:
+                        yield child, destination
+
+            if node != filetree and node.name().casefold() == MOD_OPTIONS:
+                yield from option_files(node, node.name())
+                return
             for child in node:
                 if self._is_valid_mod_file(child):
                     destination = child.name() if _is_root_game_file(child.name()) else f"override/{child.name()}"
@@ -387,18 +405,22 @@ class KotorModDataCheckerBase(BasicModDataChecker):
             selected_loose = _choose_install_sources(list(loose_mapping))
             if selected_loose:
                 chosen_nodes = [loose_mapping[label] for label in selected_loose if label in loose_mapping]
-                final_moves: dict[str, mobase.IFileTree] = {}
+                final_moves = {}
                 for node in chosen_nodes:
                     for file_node, destination in _iter_valid_loose_moves(node):
-                        final_moves[destination.lower()] = file_node
+                        final_moves[destination.lower()] = (file_node, destination)
 
                 output = filetree.createOrphanTree()
-                for file_node in final_moves.values():
-                    destination = file_node.name() if _is_root_game_file(file_node.name()) else f"override/{file_node.name()}"
+                for file_node, destination in final_moves.values():
                     output.copy(file_node, destination)
                 return output
 
             return None
+
+        if len(valid_dirs) == 1 and valid_dirs[0].name().casefold() == MOD_OPTIONS:
+            output = filetree.createOrphanTree()
+            output.copy(valid_dirs[0], valid_dirs[0].name())
+            return output
 
         root_dirs = [entry for entry in list(filetree) if is_directory(entry)]
         if len(root_dirs) == 1:

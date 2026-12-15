@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 from info_tab import KotorInfoTab
 from kpm import EXECUTABLE_TITLE, LAUNCHER
 from kpm_tab import KpmTab, kpm_directory
-from moddatachecker import KotorModDataCheckerBase
+from moddatachecker import KotorModDataCheckerBase, MOD_OPTIONS
 from patcher_tab import Kotor2PatcherTab
 from patchdata_tab import PatchDataTab
 from patcher_entries import LEGACY_OUTPUT_MARKER
@@ -126,6 +126,10 @@ class KotorGameMixin:
             if not mod_path.exists():
                 continue
             for child in mod_path.iterdir():
+                if child.name.casefold() == MOD_OPTIONS and child.is_dir():
+                    mappings.append(mobase.Mapping(source=str(child), destination=str(game_path / MOD_OPTIONS),
+                                                   is_directory=True, create_target=False))
+                    continue
                 if child.name.lower() != "dialog.tlk" and child.suffix.lower() != ".kpatch":
                     continue
                 mappings.append(
