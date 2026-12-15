@@ -2,7 +2,7 @@ from pathlib import Path
 
 import mobase
 from PyQt6.QtCore import QCoreApplication, QFile, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, executable_hashes, game_version_label, install_release, read_manifest
 from ui_theme import mo2_conflict_red, refresh_mo2, tree_conflict_row_color
@@ -54,13 +54,17 @@ class KpmTab(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(toolbar)
         layout.addWidget(self.empty)
-        layout.addWidget(self.tree)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setAccessibleName("Patch manifest details")
         self.details.setPlaceholderText("Select a patch to see its manifest details.")
-        self.details.setFixedHeight(self.details.fontMetrics().lineSpacing() * 5 + 12)
-        layout.addWidget(self.details)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.addWidget(self.tree)
+        splitter.addWidget(self.details)
+        splitter.setChildrenCollapsible(False)
+        splitter.setSizes([300, 150])
+        splitter.handle(1).setToolTip("Drag to resize patch details")
+        layout.addWidget(splitter, 1)
         self.tree.currentItemChanged.connect(self.show_selection)
         self.worker = _InstallWorker(self)
         self.worker.result.connect(self.status.setText)
