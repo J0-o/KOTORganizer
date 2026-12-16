@@ -37,7 +37,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         "override": (
             ".2da", ".are", ".bik", ".dlg", ".dds", ".fac", ".git", ".gui",
             ".ifo", ".jrl", ".lip", ".lyt", ".mdl", ".mdx", ".mp3",
-            ".ncs", ".nss", ".ssf", ".tga", ".tpc", ".txi", ".utc",
+            ".ncs", ".nss", ".ssf", ".tga", ".tpc", ".ttf", ".txi", ".utc",
             ".utd", ".ute", ".uti", ".utm", ".utp", ".uts", ".utt",
             ".utw", ".wav", ".wok",
         ),
