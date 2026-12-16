@@ -1,6 +1,6 @@
 from pathlib import PureWindowsPath
 
-from repacker import parse_recipe_text
+from vogga_packer.repacker import parse_recipe_text
 
 
 def patch_changes(text):

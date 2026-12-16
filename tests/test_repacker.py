@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/basic_games/games/kotor"))
 from patcher_entries import output_name, collect_patch_entries, discover_packages
-from repacker import Option, add_only_conflicts, expand_package, package_names, recipe_metadata, recipe_options, split_recipe
+from vogga_packer.repacker import Option, add_only_conflicts, expand_package, package_names, recipe_metadata, recipe_options, split_recipe
 
 
 class RepackerTests(unittest.TestCase):

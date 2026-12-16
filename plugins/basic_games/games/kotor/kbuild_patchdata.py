@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from hash_utils import file_hash, xxh3_bytes
-from repacker import MANIFEST, relative_name
+from vogga_packer.repacker import MANIFEST, relative_name
 
 
 def _ini_edits(archive_files, target):

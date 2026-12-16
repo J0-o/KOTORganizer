@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tslpatcher_parser import parse_tslpatcher_ini
-from repacker import RecipeMetadata, expand_package, read_package_metadata
+from vogga_packer.repacker import RecipeMetadata, expand_package, read_package_metadata
 
 
 logger = logging.getLogger("mobase")

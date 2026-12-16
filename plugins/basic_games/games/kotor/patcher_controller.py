@@ -21,7 +21,7 @@ from patcher_entries import existing_output_marker, is_output_marker, output_nam
 from patch_workspace import PatchWorkspace
 from mod_list_indicators import ModListIndicators
 from patch_targets import patch_changes
-from repacker import expand_package
+from vogga_packer.repacker import expand_package
 from ui_theme import refresh_mo2
 
 logger = logging.getLogger("mobase")

@@ -11,9 +11,9 @@ from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QMessageBox, QTre
 
 from mod_data_checker import KotorModDataCheckerBase, archive_files, copy_loose_files
 from patcher_entries import is_output_marker
-from repack_dialog import option_dialog
-from rtf_reader import rtf_to_text
-from repacker import add_only_conflicts, package_names, recipe_metadata, recipe_options, split_recipe
+from .dialog import option_dialog
+from .rtf_reader import rtf_to_text
+from .repacker import add_only_conflicts, package_names, recipe_metadata, recipe_options, split_recipe
 
 
 def archive_readmes(tree):

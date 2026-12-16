@@ -4,7 +4,7 @@ import mobase
 from basic_games.basic_features import BasicModDataChecker, GlobPatterns
 from basic_games.basic_features.utils import is_directory
 from patcher_entries import is_output_marker
-from repacker import relative_name
+from vogga_packer.repacker import relative_name
 
 KPM_CONFIG_DIRS = {"mod options", "commands"}
 
@@ -220,7 +220,7 @@ class KotorModDataCheckerBase(BasicModDataChecker):
 
         selected = list(loose)
         if len(selected) > 1:
-            from repack_dialog import option_dialog
+            from vogga_packer.dialog import option_dialog
 
             choices = [(label, label, None) for label in selected]
             result = option_dialog(None, choices, {}, loose, None, None)

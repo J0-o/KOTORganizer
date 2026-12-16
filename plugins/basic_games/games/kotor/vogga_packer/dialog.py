@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabe
 
 from mod_data_checker import KPM_CONFIG_DIRS
 from patch_targets import recipe_targets
-from repacker import authored_text, read_ini, relative_name
+from .repacker import authored_text, read_ini, relative_name
 
 
 def choice_details(folder, option, inis, loose):
