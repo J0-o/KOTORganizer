@@ -49,14 +49,12 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
                   if label.casefold().endswith(".kpatch") and PureWindowsPath(label).name in files}
     extras = kpm_labels | {label for label in loose if PureWindowsPath(label).name.casefold() in KPM_CONFIG_DIRS}
     mixed_extras = bool(extras) and not loose_only
-    message = QLabel("Check the loose-file choices to install. Drag them into order. If two choices supply the same file, "
-                     "the lower choice wins." if loose_only else
-                     "Check the KPM patches or configuration folders to install. You can also check one other archive part. "
-                     "Select a row to preview it." if mixed_extras else
-                     "This archive uses TSLPatcher. Repacking installs loose files as ordinary MO2 files "
-                     "so mod priority controls conflicts. Edits that need the patcher are saved in a "
-                     ".patchdata package for the Patch Data tab.\n\n"
-                     "Select one part to install. Install the archive again to choose another part.")
+    message = QLabel(
+        "<p>Choose what to install. Select an item to preview its contents. Drag loose-file items to reorder them. "
+        "If two checked items include the same file, the lower one wins.</p>"
+        "<p>For mods with a <code>tslpatchdata</code> folder, Vogga Packer installs loose files directly and saves "
+        "edit instructions in a <code>.patchdata</code> file. Apply those edits from the <b>Patch Data</b> tab.</p>"
+    )
     message.setWordWrap(True)
     layout.addWidget(message)
     panes = QSplitter(Qt.Orientation.Horizontal)
