@@ -62,7 +62,7 @@ Once all files are validated through Refresh, the Sync button becomes available.
 
 KOTOR mods are often packed inconsistently. The plugin includes a KOTOR-specific mod data checker that recognizes common archive layouts and can fix many of them automatically.
 
-When an archive contains `tslpatchdata`, choose **Repack for MO2** to select one archive part for the current installation. MO2 uses its usual mod name and install handling. Install the archive again to choose another part. Repacking checks add-only loose files against the same destination in other MO2 mods. Check a conflicting file to include it. The list names all providers and labels disabled mods. Replacement files and new destinations are included automatically. MO2 priority decides which installed copy wins. Options with module or structured edits also contain a `.patchdata` ZIP that the patcher reads when the mod is active.
+When an archive contains `tslpatchdata`, **Vogga Packer** lets you select one archive part for the current installation. MO2 uses its usual mod name and install handling. Install the archive again to choose another part. Repacking checks add-only loose files against the same destination in other MO2 mods. Check a conflicting file to include it. The list names all providers and labels disabled mods. Replacement files and new destinations are included automatically. MO2 priority decides which installed copy wins. Options with module or structured edits also contain a `.patchdata` ZIP that the patcher reads when the mod is active.
 
 This is especially useful for loose-file mods and patcher-style archives that would otherwise require manual cleanup before MO2 can install them correctly.
 

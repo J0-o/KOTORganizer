@@ -67,7 +67,7 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
         return True
 
     def name(self):
-        return "KOTORganizer Repacker"
+        return "Vogga Packer"
 
     def author(self):
         return "KOTORganizer"
@@ -195,7 +195,7 @@ class KotorRepackInstaller(mobase.IPluginInstallerSimple):
                             return mobase.InstallResult.CANCELED
                         assets = [a for a in assets if a.destination not in conflicts or a.destination in included]
                         if not assets and not package.exists() and not loose_choices:
-                            QMessageBox.information(self._parentWidget(), "Repack for MO2",
+                            QMessageBox.information(self._parentWidget(), "Vogga Packer",
                                                     "All files were skipped. There is nothing to install.")
                             return mobase.InstallResult.CANCELED
                 for asset in assets:

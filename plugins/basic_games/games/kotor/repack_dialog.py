@@ -1,9 +1,9 @@
 """Archive part selection for installation and loose-file repair."""
 from collections import Counter
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QDesktopServices, QPainter, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QLabel,
                              QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                              QHBoxLayout, QPushButton, QSplitter, QVBoxLayout, QWidget)
@@ -42,7 +42,7 @@ def choice_details(folder, option, inis, loose):
 
 def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     dialog = QDialog(parent)
-    dialog.setWindowTitle("KOTOR Mod Archive Repack and Install" if extract_file else "Select Install Sources")
+    dialog.setWindowTitle("Vogga Packer" if extract_file else "Select Install Sources")
     layout = QVBoxLayout(dialog)
     loose_only = not inis
     kpm_labels = {label for label, files in loose.items()
@@ -181,7 +181,21 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     update_selection()
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
-    layout.addWidget(buttons)
+    footer = QHBoxLayout()
+    if extract_file:
+        logo = QLabel(dialog)
+        logo.ensurePolished()
+        icon = QPixmap(str(Path(__file__).with_name("vogga_packer.png")))
+        painter = QPainter(icon)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(icon.rect(), logo.palette().color(logo.foregroundRole()))
+        painter.end()
+        icon.setDevicePixelRatio(2)
+        logo.setPixmap(icon)
+        footer.addWidget(logo)
+    footer.addStretch()
+    footer.addWidget(buttons)
+    layout.addLayout(footer)
     if dialog.exec():
         if loose_only:
             return None, checked_folders()
