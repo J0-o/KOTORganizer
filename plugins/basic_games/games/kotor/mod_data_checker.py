@@ -1,28 +1,30 @@
 import os
 
 import mobase
-from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QDialog,
-    QDialogButtonBox,
-    QHBoxLayout,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QSplitter,
-    QMessageBox,
-    QVBoxLayout,
-    QWidget,
-)
-
 from basic_games.basic_features import BasicModDataChecker, GlobPatterns
 from basic_games.basic_features.utils import is_directory
 from patcher_entries import is_output_marker
+from repacker import relative_name
 
 KPM_CONFIG_DIRS = {"mod options", "commands"}
+
+
+def archive_files(tree, prefix=""):
+    for entry in tree:
+        key = relative_name(prefix, entry.name())
+        if entry.isFile():
+            yield key, entry
+        else:
+            yield from archive_files(entry, key)
+
+
+def copy_loose_files(output, loose, selected):
+    winners = {}
+    for folder in selected:
+        for destination, entry in loose[folder].items():
+            winners[destination.casefold()] = (destination, entry)
+    for destination, entry in winners.values():
+        output.copy(entry, relative_name(destination))
 
 
 def _is_root_game_file(name):
@@ -79,23 +81,6 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         return [directory for directory in self._iter_dirs(node) if directory.name().lower() == name_lower]
 
 
-    def _find_entry_by_relpath(self, node, relpath: str):
-        parts = [part for part in relpath.replace("\\", "/").split("/") if part]
-        if not parts:
-            return None
-        current = node
-        for index, part in enumerate(parts):
-            match = next((child for child in list(current) if child.name().lower() == part.lower()), None)
-            if match is None:
-                return None
-            if index == len(parts) - 1:
-                return match
-            if not is_directory(match):
-                return None
-            current = match
-        return None
-
-
     def _is_ignored_source_dir_name(self, name: str) -> bool:
         return name.lower().startswith("source")
 
@@ -140,6 +125,9 @@ class KotorModDataCheckerBase(BasicModDataChecker):
                 child.detach()
 
 
+    def has_restricted_data(self, tree):
+        return any(directory.name().lower() in self._restricted_dirs for directory in self._iter_dirs(tree))
+
     def dataLooksValid(self, filetree: mobase.IFileTree) -> mobase.ModDataChecker.CheckReturn:
         root_files = {entry.name().lower() for entry in filetree if entry.isFile()}
         if any(name.endswith((".patchdata", ".kpatch", ".kpatch.mohidden")) or is_output_marker(name) for name in root_files):
@@ -147,324 +135,102 @@ class KotorModDataCheckerBase(BasicModDataChecker):
         if self._find_dirs_named(filetree, "tslpatchdata"):
             return mobase.ModDataChecker.INVALID
 
-        for directory in self._iter_dirs(filetree):
-            if directory.name().lower() in self._restricted_dirs:
-                return mobase.ModDataChecker.INVALID
+        if self.has_restricted_data(filetree):
+            return mobase.ModDataChecker.INVALID
 
-        ignored = self._ignored_exts
-
-
-        def parent_has_valid_dir(node) -> bool:
-            parent = node.parent()
-            while parent is not None and parent != filetree:
-                if parent.name().lower() in self._valid_map:
-                    return True
-                parent = parent.parent()
-            return False
-
-        for entry in list(filetree):
-            if not is_directory(entry):
-                continue
-            if self._is_ignored_source_dir_name(entry.name()):
-                continue
-            if entry.name().lower() in self._valid_map:
-                continue
-
-            for child in list(entry):
-                if self._is_valid_mod_file(child):
-                    return mobase.ModDataChecker.FIXABLE
-
-            for child in list(entry):
-                if not is_directory(child):
-                    continue
-                if child.name().lower() in self._valid_map:
-                    for grandchild in list(child):
-                        if self._is_valid_mod_file(grandchild):
-                            return mobase.ModDataChecker.FIXABLE
-
-        for directory in self._iter_dirs(filetree):
-            if self._is_ignored_source_dir_name(directory.name()):
-                continue
-            if directory.name().lower() in self._valid_map:
-                continue
-            if parent_has_valid_dir(directory):
-                continue
-            for child in list(directory):
-                if self._is_valid_mod_file(child):
-                    return mobase.ModDataChecker.FIXABLE
-
-        has_top_level_game_dir = False
-        has_nested_game_dir = False
-        for entry in list(filetree):
-            if is_directory(entry) and entry.name().lower() in self._valid_map:
-                has_top_level_game_dir = True
-                continue
-            if is_directory(entry):
-                for directory in self._iter_dirs(entry):
-                    if directory.name().lower() in self._valid_map:
-                        has_nested_game_dir = True
-                        break
-            if has_nested_game_dir:
-                break
-
-        if has_nested_game_dir and not has_top_level_game_dir:
+        directories = [entry.name().lower() for entry in filetree if is_directory(entry)]
+        if any(name in self._valid_map for name in directories):
+            if root_files <= {"dialog.tlk", "meta.ini"} and all(name in self._valid_map for name in directories):
+                return mobase.ModDataChecker.VALID
             return mobase.ModDataChecker.FIXABLE
-        if has_top_level_game_dir:
-            for entry in list(filetree):
-                if is_directory(entry):
-                    if entry.name().lower() not in self._valid_map:
-                        return mobase.ModDataChecker.FIXABLE
-                    continue
-                if entry.name().lower() not in {"dialog.tlk", "meta.ini"} and not is_output_marker(entry.name().lower()):
-                    return mobase.ModDataChecker.FIXABLE
+        if not directories and "dialog.tlk" in root_files and root_files <= {"dialog.tlk", "meta.ini"}:
             return mobase.ModDataChecker.VALID
 
-        all_valid_exts = tuple(ext for exts in self._valid_map.values() for ext in exts)
-        if any(not is_directory(entry) and entry.name().lower().endswith(all_valid_exts) for entry in filetree):
-            return mobase.ModDataChecker.FIXABLE
-
-        if any(not is_directory(entry) and entry.name().lower() == "dialog.tlk" for entry in filetree):
-            return mobase.ModDataChecker.VALID
-
-        return mobase.ModDataChecker.INVALID
+        try:
+            _, loose = self.source_groups(filetree, loose_only=True)
+        except ValueError:
+            return mobase.ModDataChecker.INVALID
+        return mobase.ModDataChecker.FIXABLE if loose else mobase.ModDataChecker.INVALID
 
 
-    def loose_sources(self, filetree):
-        sources = {}
-
-        def collect(node, prefix):
-            if prefix and node.name().casefold() in KPM_CONFIG_DIRS:
-                sources[prefix] = node
-                return
-            if any(self._is_valid_mod_file(entry) for entry in node):
-                label = prefix or "(root)"
-                if label in sources:
-                    label = "./" + label
-                sources[label] = node
-            for entry in node:
-                if is_directory(entry) and not self._is_ignored_source_dir_name(entry.name()):
-                    collect(entry, f"{prefix}/{entry.name()}" if prefix else entry.name())
-
-        collect(filetree, "")
-        return sources
-
+    def source_groups(self, tree, *, loose_only):
+        # KPM 0.8.2 ships these configurations directly beside the patch's GUI assets.
+        config_destinations = {
+            "modoptions additional files": "mod options",
+            "expandedvanillaoptions additional files": "mod options",
+            "snake additional files": "commands",
+        }
+        patches = {}
+        loose = {}
+        for name, entry in archive_files(tree):
+            parts = name.split("/")
+            folders = [s.casefold() for s in parts[:-1]]
+            if "__macosx" in folders or parts[-1].startswith("._"):
+                continue
+            options = next((i for i, folder in enumerate(folders) if folder in KPM_CONFIG_DIRS), None)
+            if options is not None and "tslpatchdata" not in folders[:options]:
+                if not any(self._is_ignored_source_dir_name(s) for s in folders[:options]):
+                    group = "/".join(parts[:options + 1])
+                    loose.setdefault(group, {})["/".join(parts[options:])] = entry
+            elif "tslpatchdata" in folders:
+                end = folders.index("tslpatchdata") + 1
+                patches.setdefault("/".join(parts[:end]), {})["/".join(parts[end:])] = entry
+            elif (folders and folders[-1] in config_destinations and parts[-1].casefold().endswith(".toml")
+                  and not any(self._is_ignored_source_dir_name(s) for s in folders)):
+                group = "/".join(parts[:-1])
+                destination = f"{config_destinations[folders[-1]]}/{parts[-1]}"
+                loose.setdefault(group, {})[destination] = entry
+            elif not any(self._is_ignored_source_dir_name(s) for s in folders) and self._is_valid_mod_file(entry):
+                game = next((i for i, part in enumerate(folders) if part in self._valid_map), None)
+                if game is None:
+                    group = "/".join(parts[:-1])
+                    dest = parts[-1] if parts[-1].lower() == "dialog.tlk" else "Override/" + parts[-1]
+                elif folders[game] == "override" and game + 1 < len(folders):
+                    # The existing loose-file installer offers nested Override variants
+                    # separately and puts their selected files directly in Override.
+                    group = "/".join(parts[:-1])
+                    dest = "Override/" + parts[-1]
+                else:
+                    group = "/".join(parts[:game]) or parts[game]
+                    dest = "/".join(parts[game:])
+                if loose_only:
+                    group = "/".join(parts[:-1])
+                    if parts[-1].casefold() == "dialog.tlk":
+                        dest = "dialog.tlk"
+                if parts[-1].casefold().endswith(".kpatch"):
+                    group = name
+                    dest = parts[-1]
+                loose.setdefault(group or "(root)", {})[dest] = entry
+        return patches, loose
 
     def fix(self, filetree: mobase.IFileTree) -> mobase.IFileTree | None:
-        return self.fix_sources(filetree)
-
-
-    def fix_sources(self, filetree, extract_file=None):
-        if self._find_dirs_named(filetree, "tslpatchdata"):
+        if self._find_dirs_named(filetree, "tslpatchdata") or self.has_restricted_data(filetree):
             return None
-        loose_mapping = self.loose_sources(filetree)
-        valid_dirs = [node for node in loose_mapping.values() if node != filetree]
-
-        def _iter_valid_loose_moves(node):
-            def option_files(directory, prefix):
-                for child in directory:
-                    destination = f"{prefix}/{child.name()}"
-                    if is_directory(child):
-                        yield from option_files(child, destination)
-                    else:
-                        yield child, destination
-
-            if node != filetree and node.name().casefold() in KPM_CONFIG_DIRS:
-                yield from option_files(node, node.name())
-                return
-            for child in node:
-                if self._is_valid_mod_file(child):
-                    destination = child.name() if _is_root_game_file(child.name()) else f"override/{child.name()}"
-                    yield child, destination
-
-        root_files = [entry for entry in list(filetree) if not is_directory(entry)]
-        loose_valid = [entry for entry in root_files if self._is_valid_mod_file(entry)]
-        total_choices = len(valid_dirs) + (1 if loose_valid else 0)
-
-        top_level_game_dirs = [
-            entry
-            for entry in list(filetree)
-            if is_directory(entry) and entry.name().lower() in self._valid_map
-        ]
-        extra_valid_dirs = [
-            directory
-            for directory in valid_dirs
-            if not (directory.parent() == filetree and directory.name().lower() in self._valid_map)
-        ]
-        if top_level_game_dirs and not loose_valid and not extra_valid_dirs:
+        try:
+            _, loose = self.source_groups(filetree, loose_only=True)
+        except ValueError:
+            return None
+        game_dirs = {entry.name() for entry in filetree
+                     if is_directory(entry) and entry.name().casefold() in self._valid_map}
+        if game_dirs and loose.keys() <= game_dirs:
             self._cleanup_root(filetree)
             return filetree
+        if not loose:
+            return None
 
-        if total_choices > 1:
-            def _choose_install_sources(loose_labels: list[str]) -> list[str] | None:
-                dialog = QDialog()
-                dialog.setWindowTitle("Select Install Sources")
-                dialog.resize(800, 450)
-                layout = QVBoxLayout(dialog)
-                loose_panel = QWidget(dialog)
-                loose_layout = QVBoxLayout(loose_panel)
-                loose_layout.setContentsMargins(0, 0, 0, 0)
-                loose_layout.addWidget(QLabel("Loose-file mod sources"))
-                loose_layout.addWidget(
-                    QLabel("Check sources to install, then drag to set consolidation order.")
-                )
-                location_list = QListWidget(loose_panel)
-                location_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-                location_list.setDefaultDropAction(Qt.DropAction.MoveAction)
-                location_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-                location_list.setDragEnabled(True)
-                location_list.setAcceptDrops(True)
-                location_list.setDropIndicatorShown(True)
-                location_list.setDragDropOverwriteMode(False)
-                for label in loose_labels:
-                    item = QListWidgetItem(label)
-                    item.setFlags(
-                        item.flags()
-                        | Qt.ItemFlag.ItemIsUserCheckable
-                        | Qt.ItemFlag.ItemIsDragEnabled
-                        | Qt.ItemFlag.ItemIsSelectable
-                        | Qt.ItemFlag.ItemIsEnabled
-                    )
-                    item.setCheckState(Qt.CheckState.Unchecked)
-                    location_list.addItem(item)
-                if not loose_labels:
-                    location_list.setEnabled(False)
-                loose_layout.addWidget(location_list)
+        selected = list(loose)
+        if len(selected) > 1:
+            from repack_dialog import option_dialog
 
-                controls = QHBoxLayout()
-                select_all_button = QPushButton("Select All", loose_panel)
-                clear_all_button = QPushButton("Clear All", loose_panel)
-                controls.addWidget(select_all_button)
-                controls.addWidget(clear_all_button)
-                controls.addStretch(1)
-                loose_layout.addLayout(controls)
-                split = QSplitter(Qt.Orientation.Horizontal, dialog)
-                split.addWidget(loose_panel)
-                file_panel = QWidget()
-                file_layout = QVBoxLayout(file_panel)
-                file_layout.setContentsMargins(0, 0, 0, 0)
-                file_layout.addWidget(QLabel("Files in selected source"))
-                preview = QListWidget()
-                file_layout.addWidget(preview)
-                split.addWidget(file_panel)
-                layout.addWidget(split)
-                preview_files = []
-
-                def show_files(current, _previous):
-                    preview.clear()
-                    preview_files.clear()
-                    if current is None:
-                        return
-                    files = sorted(_iter_valid_loose_moves(loose_mapping[current.text()]),
-                                   key=lambda pair: pair[0].name().casefold())
-                    for entry, destination in files:
-                        preview_files.append(entry)
-                        item = QListWidgetItem(entry.name(), preview)
-                        item.setToolTip(f"Installs to {destination}")
-
-                def open_file(item):
-                    entry = preview_files[preview.row(item)]
-                    try:
-                        if extract_file is None:
-                            raise RuntimeError("Open this archive through the KOTORganizer installer to preview files.")
-                        path = extract_file(entry)
-                        if not path or not os.path.isfile(path):
-                            raise RuntimeError("MO2 could not extract the selected file.")
-                        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
-                            raise RuntimeError(f"Windows could not open {entry.name()} with an associated application.")
-                    except Exception as error:
-                        QMessageBox.warning(dialog, "Open file", str(error))
-
-                preview.itemDoubleClicked.connect(open_file)
-                location_list.currentItemChanged.connect(show_files)
-                location_list.setCurrentRow(0)
-
-
-                def _set_loose_checks(state: Qt.CheckState):
-                    for i in range(location_list.count()):
-                        location_list.item(i).setCheckState(state)
-
-
-                select_all_button.clicked.connect(lambda: _set_loose_checks(Qt.CheckState.Checked))
-                clear_all_button.clicked.connect(lambda: _set_loose_checks(Qt.CheckState.Unchecked))
-
-                buttons = QDialogButtonBox(
-                    QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-                )
-                buttons.accepted.connect(dialog.accept)
-                buttons.rejected.connect(dialog.reject)
-                layout.addWidget(buttons)
-
-                if dialog.exec() == int(QDialog.DialogCode.Accepted):
-                    return [
-                        location_list.item(i).text()
-                        for i in range(location_list.count())
-                        if location_list.item(i).checkState() == Qt.CheckState.Checked
-                    ]
+            choices = [(label, label, None) for label in selected]
+            result = option_dialog(None, choices, {}, loose, None, None)
+            if result is None:
                 return None
+            _, selected = result
 
-            selected_loose = _choose_install_sources(list(loose_mapping))
-            if selected_loose:
-                chosen_nodes = [loose_mapping[label] for label in selected_loose if label in loose_mapping]
-                final_moves = {}
-                for node in chosen_nodes:
-                    for file_node, destination in _iter_valid_loose_moves(node):
-                        final_moves[destination.lower()] = (file_node, destination)
-
-                output = filetree.createOrphanTree()
-                for file_node, destination in final_moves.values():
-                    output.copy(file_node, destination)
-                return output
-
-            return None
-
-        if len(valid_dirs) == 1 and valid_dirs[0].name().casefold() in KPM_CONFIG_DIRS:
-            output = filetree.createOrphanTree()
-            output.copy(valid_dirs[0], valid_dirs[0].name())
-            return output
-
-        root_dirs = [entry for entry in list(filetree) if is_directory(entry)]
-        if len(root_dirs) == 1:
-            keep = root_dirs[0]
-
-            if not self._find_dirs_named(filetree, "override"):
-                filetree.addDirectory("override")
-
-
-            def _move_files_only(node: mobase.IFileTree):
-                for child in list(node):
-                    if is_directory(child):
-                        _move_files_only(child)
-                    else:
-                        if _is_root_game_file(child.name()):
-                            existing = self._find_entry_by_relpath(filetree, child.name())
-                            if existing is not None and existing is not child:
-                                existing.detach()
-                            filetree.move(child, child.name())
-                        else:
-                            destination = f"override/{child.name()}"
-                            existing = self._find_entry_by_relpath(filetree, destination)
-                            if existing is not None and existing is not child:
-                                existing.detach()
-                            filetree.move(child, destination)
-
-            _move_files_only(keep)
-            self._cleanup_root(filetree)
-            return filetree
-
-        if loose_valid:
-            if not self._find_dirs_named(filetree, "override"):
-                filetree.addDirectory("override")
-
-            for file_node in loose_valid:
-                if _is_root_game_file(file_node.name()):
-                    continue
-                destination = f"override/{file_node.name()}"
-                existing = self._find_entry_by_relpath(filetree, destination)
-                if existing is not None and existing is not file_node:
-                    existing.detach()
-                filetree.move(file_node, destination)
-
-            self._cleanup_root(filetree)
-            return filetree
-
-        return filetree
+        output = filetree.createOrphanTree()
+        copy_loose_files(output, loose, selected)
+        for entry in filetree:
+            if entry.isFile() and entry.name().casefold() == "meta.ini":
+                output.copy(entry, entry.name())
+        return output
