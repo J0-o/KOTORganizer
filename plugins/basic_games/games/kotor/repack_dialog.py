@@ -190,7 +190,6 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
         painter.fillRect(icon.rect(), logo.palette().color(logo.foregroundRole()))
         painter.end()
-        icon.setDevicePixelRatio(2)
         logo.setPixmap(icon)
         footer.addWidget(logo)
     footer.addStretch()
