@@ -1,7 +1,5 @@
-import ctypes
 import html
 import logging
-import mmap
 import os
 import re
 import subprocess
@@ -12,12 +10,10 @@ from pathlib import Path
 
 from hash_utils import file_hash
 from py7z import ArchiveReader
+from tslrcm_2022 import convert_installer
 
 
 logger = logging.getLogger("mobase")
-
-_FIXED_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
-
 
 class ArchiveService:
     def __init__(self, downloads_path: Path, cache_path: Path | None = None):
@@ -337,86 +333,7 @@ class ArchiveService:
             return archive_path, f"TSLRCM installer conversion failed: {exc}"
 
     def convert_tslrcm_installer_to_archive(self, installer_path: Path, archive_path: Path) -> Path:
-        script_path = Path(__file__).resolve().parent / "tslrcm-lzma.ps1"
-        if not script_path.exists():
-            raise RuntimeError(f"Missing converter script: {script_path}")
-        with tempfile.TemporaryDirectory(prefix="kotorganizer_tslrcm_") as temp_dir:
-            prepared_path = Path(temp_dir) / "payload.lzma"
-            expanded_path = Path(temp_dir) / "payload.bin"
-            normalized_path = Path(temp_dir) / "normalized"
-            result = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(script_path),
-                    "-InputPath",
-                    str(installer_path),
-                    "-OutputPath",
-                    str(normalized_path),
-                    "-PreparedPayloadPath",
-                    str(prepared_path),
-                    "-PrepareOnly",
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                startupinfo=self.subprocess_startupinfo(),
-                creationflags=self.subprocess_creationflags(),
-            )
-            if result.returncode != 0:
-                raise RuntimeError((result.stderr or result.stdout or "converter failed").strip())
-            self.decompress_lzma_payload(prepared_path, expanded_path)
-            result = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(script_path),
-                    "-InputPath",
-                    str(installer_path),
-                    "-OutputPath",
-                    str(normalized_path),
-                    "-ExpandedPayloadPath",
-                    str(expanded_path),
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-                startupinfo=self.subprocess_startupinfo(),
-                creationflags=self.subprocess_creationflags(),
-            )
-            if result.returncode != 0:
-                raise RuntimeError((result.stderr or result.stdout or "converter failed").strip())
-            files = sorted(path for path in normalized_path.rglob("*") if path.is_file())
-            if not files:
-                raise RuntimeError("converter produced no normalized files")
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            temp_zip = archive_path.with_name(f"{archive_path.name}.tmp")
-            if temp_zip.exists():
-                temp_zip.unlink()
-            try:
-                with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_STORED) as archive:
-                    for file_path in files:
-                        relative = file_path.relative_to(normalized_path).as_posix()
-                        info = zipfile.ZipInfo(relative)
-                        info.date_time = _FIXED_ZIP_TIMESTAMP
-                        info.compress_type = zipfile.ZIP_STORED
-                        info.create_system = 0
-                        archive.writestr(info, file_path.read_bytes())
-                temp_zip.replace(archive_path)
-            finally:
-                if temp_zip.exists():
-                    temp_zip.unlink(missing_ok=True)
-            return archive_path
+        return convert_installer(installer_path, archive_path)
 
     def _result(
         self,
@@ -574,61 +491,6 @@ class ArchiveService:
             if dll_path.is_file():
                 return dll_path
         return None
-
-    @classmethod
-    def decompress_lzma_payload(cls, source_path: Path, destination_path: Path):
-        dll_path = cls.seven_zip_dll()
-        if dll_path is None:
-            raise RuntimeError("MO2's dlls\\7zip.dll was not found")
-
-        with source_path.open("rb") as source:
-            header = source.read(13)
-            source.seek(0, os.SEEK_END)
-            source_size = source.tell()
-        if len(header) != 13 or source_size <= 13:
-            raise RuntimeError("Invalid LZMA-alone payload")
-        output_size = int.from_bytes(header[5:13], "little")
-        if output_size <= 0:
-            raise RuntimeError("Invalid LZMA output size")
-
-        dll = ctypes.WinDLL(str(dll_path))
-        uncompress = dll.LzmaUncompress
-        uncompress.restype = ctypes.c_int
-        uncompress.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_size_t),
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_size_t),
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-        ]
-
-        destination_path.parent.mkdir(parents=True, exist_ok=True)
-        with source_path.open("rb") as source, destination_path.open("w+b") as destination:
-            destination.truncate(output_size)
-            with (
-                mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as source_map,
-                mmap.mmap(destination.fileno(), output_size, access=mmap.ACCESS_WRITE) as destination_map,
-            ):
-                properties_buffer = ctypes.c_ubyte.from_buffer(source_map, 0)
-                source_buffer = ctypes.c_ubyte.from_buffer(source_map, 13)
-                destination_buffer = ctypes.c_ubyte.from_buffer(destination_map, 0)
-                destination_length = ctypes.c_size_t(output_size)
-                source_length = ctypes.c_size_t(source_size - 13)
-                result = uncompress(
-                    ctypes.addressof(destination_buffer),
-                    ctypes.byref(destination_length),
-                    ctypes.addressof(source_buffer),
-                    ctypes.byref(source_length),
-                    ctypes.addressof(properties_buffer),
-                    5,
-                )
-                del properties_buffer, source_buffer, destination_buffer
-                if result != 0 or destination_length.value != output_size:
-                    raise RuntimeError(
-                        f"7-Zip LZMA decoding failed ({result}, {destination_length.value}/{output_size} bytes)"
-                    )
-                destination_map.flush()
 
     @classmethod
     def extract_archive(cls, archive_path: Path, output_path: Path) -> str:
