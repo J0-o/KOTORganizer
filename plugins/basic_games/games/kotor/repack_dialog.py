@@ -52,8 +52,8 @@ def option_dialog(parent, choices, inis, loose, readme_for, extract_file):
     message = QLabel(
         "<p>Choose what to install. Select an item to preview its contents. Drag loose-file items to reorder them. "
         "If two checked items include the same file, the lower one wins.</p>"
-        "<p>For mods with a <code>tslpatchdata</code> folder, Vogga Packer installs loose files directly and saves "
-        "edit instructions in a <code>.patchdata</code> file. Apply those edits from the <b>Patch Data</b> tab.</p>"
+        "<p>For mods with a <i>tslpatchdata</i> folder, Vogga Packer installs loose files directly and saves "
+        "edit instructions in a <i>.patchdata</i> file. Apply those edits from the <b>Patch Data</b> tab.</p>"
     )
     message.setWordWrap(True)
     layout.addWidget(message)
