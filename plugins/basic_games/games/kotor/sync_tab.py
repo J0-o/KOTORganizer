@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -99,6 +100,16 @@ class _DeadlyStreamVersionWorker(QObject):
         self.finished.emit(result)
 
 
+@dataclass
+class _NexusTransfer:
+    download_id: int
+    row: QTreeWidgetItem
+    mod: dict
+    deadline: float
+    size: int = -1
+    completed: bool = False
+
+
 class KotorSyncTab(QWidget):
     _FETCH_TIMEOUT_SECONDS = 20
     _DOWNLOAD_QUEUE_DELAY_MS = 3000
@@ -121,8 +132,7 @@ class KotorSyncTab(QWidget):
         self._download_validation_context: tuple[QTreeWidgetItem, dict, Path, str, bool] | None = None
         self._download_validation_continue_pending = False
         self._download_cancel_requested = False
-        self._nexus_waiting: tuple[QTreeWidgetItem, dict, Path, float, set[str]] | None = None
-        self._nexus_download_id: int | None = None
+        self._nexus_waiting: _NexusTransfer | None = None
         self._nexus_auto_download_available: bool | None = None
         self._fetch_thread: QThread | None = None
         self._fetch_worker: _FetchWorker | None = None
@@ -580,7 +590,6 @@ class KotorSyncTab(QWidget):
             return False
 
         nxm_url = f"nxm://{self._nexus_game_name()}/mods/{mod_id}/files/{file_id}"
-        existing_names = {path.name for path in self._downloads_path().iterdir() if path.is_file()}
         try:
             download_id = self._organizer.downloadManager().startDownloadNexusFileForGame(
                 self._nexus_game_name(),
@@ -594,46 +603,29 @@ class KotorSyncTab(QWidget):
             self._append_download_detail("MO2 Nexus download could not start.", warning=True)
             return False
 
-        self._nexus_download_id = download_id
+        transfer = _NexusTransfer(download_id, row, mod, time.monotonic() + self._NEXUS_START_TIMEOUT_SECONDS)
+        self._nexus_waiting = transfer
         self._mark_download_pending(row, mod, f"Started MO2/Nexus download: {nxm_url}")
-        self._nexus_waiting = (
-            row,
-            mod,
-            self._downloads_path() / html.unescape(self._expected_archive_name(mod)),
-            time.monotonic() + self._NEXUS_START_TIMEOUT_SECONDS,
-            existing_names,
-        )
         self._stop_download_btn.setEnabled(True)
-        QTimer.singleShot(2000, self._poll_nexus_download)
+        QTimer.singleShot(2000, lambda: self._poll_nexus_download(transfer))
         return True
 
 
     def _finish_nexus_download(self, download_id: int):
-        if download_id != self._nexus_download_id:
-            return
-        self._nexus_auto_download_available = True
-        self._nexus_download_id = None
-        if self._nexus_waiting is not None:
-            row, mod, expected_path, _deadline, existing_names = self._nexus_waiting
-            self._nexus_waiting = (
-                row,
-                mod,
-                expected_path,
-                time.monotonic() + 900,
-                existing_names,
-            )
-        QTimer.singleShot(0, self._poll_nexus_download)
+        transfer = self._nexus_waiting
+        if transfer is not None and transfer.download_id == download_id:
+            transfer.completed = True
+            transfer.deadline = time.monotonic() + 900
 
 
     def _fail_nexus_download(self, download_id: int):
-        if download_id != self._nexus_download_id or self._nexus_waiting is None:
+        transfer = self._nexus_waiting
+        if transfer is None or transfer.download_id != download_id:
             return
-        row, mod, _expected_path, _deadline, _existing_names = self._nexus_waiting
         self._nexus_auto_download_available = False
-        self._nexus_download_id = None
         self._nexus_waiting = None
         QTimer.singleShot(0, self._refresh_download_manager_view)
-        self._fail_download_and_continue(row, mod, "MO2/Nexus download failed. Download this archive manually.")
+        self._fail_download_and_continue(transfer.row, transfer.mod, "MO2/Nexus download failed. Download this archive manually.")
 
 
     def _refresh_download_manager_view(self):
@@ -659,44 +651,33 @@ class KotorSyncTab(QWidget):
         return str(payload.get("Author") or payload.get("author") or "").strip()
 
 
-    def _poll_nexus_download(self):
-        if self._nexus_waiting is None:
+    def _poll_nexus_download(self, transfer):
+        if transfer is not self._nexus_waiting:
             return
-        row, mod, expected_path, deadline, existing_names = self._nexus_waiting
-        detected_path = self._detect_nexus_download(expected_path, existing_names)
-        if detected_path is not None:
-            self._nexus_waiting = None
-            self._nexus_download_id = None
-            self._mark_downloaded(row, mod, detected_path, "MO2/Nexus download detected.", continue_queue=True)
-            return
-        if self._has_new_download_artifact(existing_names):
-            self._nexus_auto_download_available = True
-            self._nexus_waiting = (
-                row,
-                mod,
-                expected_path,
-                time.monotonic() + 900,
-                existing_names,
-            )
-            QTimer.singleShot(2000, self._poll_nexus_download)
-            return
-        if time.monotonic() >= deadline:
-            self._nexus_waiting = None
-            self._nexus_download_id = None
-            self._nexus_auto_download_available = False
-            self._fail_download_and_continue(row, mod, "MO2/Nexus download timed out. Download this archive manually.")
-            return
-        QTimer.singleShot(2000, self._poll_nexus_download)
-
-
-    def _detect_nexus_download(self, expected_path: Path, existing_names: set[str]) -> Path | None:
-        return self._archive_service().detect_browser_download(expected_path, existing_names)
-
-    def _has_new_download_artifact(self, existing_names: set[str]) -> bool:
+        now = time.monotonic()
         try:
-            return any(path.is_file() and path.name not in existing_names for path in self._downloads_path().iterdir())
-        except Exception:
-            return False
+            name = self._organizer.downloadManager().downloadPath(transfer.download_id)
+            if name:
+                path = Path(name)
+                if transfer.completed and path.is_file() and not ArchiveService.is_incomplete_download_name(path.name):
+                    self._nexus_waiting = None
+                    self._nexus_auto_download_available = True
+                    self._mark_downloaded(transfer.row, transfer.mod, path, "MO2/Nexus download completed.", continue_queue=True)
+                    return
+                partial = path if path.is_file() else path.with_name(path.name + ".unfinished")
+                size = partial.stat().st_size
+                if size > transfer.size:
+                    transfer.size = size
+                    transfer.deadline = now + 900
+        except (OSError, RuntimeError, ValueError):
+            pass
+        if now >= transfer.deadline:
+            self._nexus_waiting = None
+            self._nexus_auto_download_available = False
+            self._fail_download_and_continue(transfer.row, transfer.mod, "MO2/Nexus download timed out. Download this archive manually.")
+            return
+        QTimer.singleShot(2000, lambda: self._poll_nexus_download(transfer))
+
 
     @staticmethod
     def _is_incomplete_download_name(name: str) -> bool:
@@ -741,9 +722,8 @@ class KotorSyncTab(QWidget):
             self._details.appendPlainText("\nStopping after the DeadlyStream version lookup...")
             return
         if self._nexus_waiting is not None:
-            row, mod, *_ = self._nexus_waiting
+            row, mod = self._nexus_waiting.row, self._nexus_waiting.mod
             self._nexus_waiting = None
-            self._nexus_download_id = None
             self._mark_download_stopped(row, mod, "Stopped waiting for the MO2/Nexus download.")
         self._download_btn.setEnabled(self._download_missing_available)
         self._stop_download_btn.setEnabled(False)

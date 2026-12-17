@@ -273,24 +273,6 @@ class ArchiveService:
                 "",
             )
 
-    def detect_browser_download(self, expected_path: Path, existing_names: set[str]) -> Path | None:
-        if (
-            expected_path.name
-            and expected_path.name not in existing_names
-            and expected_path.is_file()
-            and not self.is_incomplete_download_name(expected_path.name)
-            and not (expected_path.parent / f"{expected_path.name}.crdownload").exists()
-        ):
-            return expected_path
-        for duplicate_path in self.resolve_duplicate_named_archive_paths(expected_path.name):
-            if (
-                duplicate_path.name not in existing_names
-                and not self.is_incomplete_download_name(duplicate_path.name)
-                and not (duplicate_path.parent / f"{duplicate_path.name}.crdownload").exists()
-            ):
-                return duplicate_path
-        return self.detect_new_download(existing_names)
-
     def detect_new_download(self, existing_names: set[str]) -> Path | None:
         try:
             new_files = [
