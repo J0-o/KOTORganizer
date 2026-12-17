@@ -157,7 +157,6 @@ class KotorSyncTab(QWidget):
 
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
-        self._summary_label = QLabel("0 mods")
         self._refresh_btn = QPushButton("Refresh")
         configure_refresh_button(self._refresh_btn)
         self._refresh_btn.clicked.connect(self._refresh_fetch_validate)
@@ -174,7 +173,6 @@ class KotorSyncTab(QWidget):
         header.addWidget(self._refresh_btn)
         header.addWidget(self._download_btn)
         header.addWidget(self._stop_download_btn)
-        header.addWidget(self._summary_label)
         header.addStretch()
         header.addWidget(self._sync_btn)
         layout.addLayout(header)
@@ -207,10 +205,12 @@ class KotorSyncTab(QWidget):
         layout.addWidget(self._tree, 3)
 
         footer = QHBoxLayout()
+        self._summary_label = QLabel("0 mods")
         self._active_build_label = QLabel(self)
         self._active_build_label.setTextFormat(Qt.TextFormat.PlainText)
         self._load_build_btn = QPushButton("Load", self)
         self._load_build_btn.clicked.connect(self._choose_custom_kbuild)
+        footer.addWidget(self._summary_label)
         footer.addStretch()
         footer.addWidget(self._active_build_label)
         footer.addWidget(self._load_build_btn)
