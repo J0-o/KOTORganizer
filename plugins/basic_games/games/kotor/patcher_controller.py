@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import QApplication, QWidget
 from patcher_entries import PatchEntry as _PatcherEntry
 from patcher_entries import collect_patch_entries, write_patch_order_entries
 from patcher_entries import existing_output_marker, is_output_marker, output_name, write_output_marker
+from file_utils import remove_tree
 from patch_workspace import PatchWorkspace
 from mod_list_indicators import ModListIndicators
 from patch_targets import patch_changes
@@ -251,7 +252,7 @@ class PatcherController(QWidget):
             if child.name.lower() == "meta.ini" or is_output_marker(child.name.lower()):
                 continue
             if child.is_dir():
-                self._remove_tree(child)
+                remove_tree(child)
             else:
                 try:
                     os.chmod(child, stat.S_IWRITE)
@@ -542,7 +543,7 @@ class PatcherController(QWidget):
             # Batch directory changes before refreshing MO2 so profile indices stay valid.
             try:
                 for folder in obsolete:
-                    self._remove_tree(folder)
+                    remove_tree(folder)
             finally:
                 self._organizer.refresh()
             self._append_status_text("\n".join(f"Removed {folder.name}" for folder in obsolete))
@@ -554,22 +555,10 @@ class PatcherController(QWidget):
         return re.sub(r"[^\w\-.]+", "_", value)
 
 
-    @classmethod
-    def _remove_tree_if_exists(cls, path: Path) -> None:
-        if path.exists():
-            cls._remove_tree(path)
-
-
     @staticmethod
-    def _remove_tree(path: Path) -> None:
-        def _retry_writeable(function, failed_path, exc_info):
-            try:
-                os.chmod(failed_path, stat.S_IWRITE)
-                function(failed_path)
-            except Exception:
-                raise exc_info[1]
-
-        shutil.rmtree(path, onerror=_retry_writeable)
+    def _remove_tree_if_exists(path: Path) -> None:
+        if path.exists():
+            remove_tree(path)
 
 
     @staticmethod

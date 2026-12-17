@@ -1,14 +1,13 @@
 import base64
 import configparser
-import os
 import shutil
-import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from archive_service import ArchiveService
 from kbuild_io import load_kbuild
+from file_utils import remove_tree
 from kbuild_metadata import category_catalog, restore_metadata
 from kbuild_patchdata import restore_package
 from patcher_entries import collect_patch_entries, write_patch_order_entries
@@ -157,24 +156,12 @@ def _cleanup_old_mods(old_mods_path: Path | None, warnings: list[str]) -> None:
     if old_mods_path is None or not old_mods_path.exists():
         return
     try:
-        _remove_tree(old_mods_path)
+        remove_tree(old_mods_path)
         parent = old_mods_path.parent
         if parent.exists() and not any(parent.iterdir()):
             parent.rmdir()
     except Exception as exc:
         warnings.append(f"old mods cleanup failed for {old_mods_path}: {exc}")
-
-
-def _remove_tree(path: Path) -> None:
-
-    def _retry_writeable(function, failed_path, exc_info):
-        try:
-            os.chmod(failed_path, stat.S_IWRITE)
-            function(failed_path)
-        except Exception:
-            raise exc_info[1]
-
-    shutil.rmtree(path, onerror=_retry_writeable)
 
 
 def _install_mod(mod: dict, downloads_path: Path, mods_path: Path, warnings: list[str], progress, index: int, total: int,
