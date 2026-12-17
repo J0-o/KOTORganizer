@@ -414,7 +414,7 @@ class KotorSyncTab(QWidget):
 
 
     def _fail_download_and_continue(self, row: QTreeWidgetItem, mod: dict, result: str):
-        self._mark_download_failed(row, mod, result)
+        self._set_download_status(row, mod, "Failed", result)
         self._next_download_timer.start(0)
 
 
@@ -474,7 +474,7 @@ class KotorSyncTab(QWidget):
         row, mod, url, archive_name = context
         if self._download_cancel_requested:
             self._download_cancel_requested = False
-            self._mark_download_stopped(row, mod, "DeadlyScraper version lookup stopped.")
+            self._set_download_status(row, mod, "Stopped", "DeadlyScraper version lookup stopped.")
             self._download_btn.setEnabled(self._download_missing_available)
             self._stop_download_btn.setEnabled(False)
             return
@@ -533,7 +533,7 @@ class KotorSyncTab(QWidget):
             try:
                 if self._download_cancel_requested:
                     self._download_cancel_requested = False
-                    self._mark_download_stopped(row, mod, f"{provider} download stopped.")
+                    self._set_download_status(row, mod, "Stopped", f"{provider} download stopped.")
                     self._download_btn.setEnabled(self._download_missing_available)
                     self._stop_download_btn.setEnabled(False)
                     return
@@ -607,7 +607,7 @@ class KotorSyncTab(QWidget):
 
         transfer = _NexusTransfer(download_id, row, mod, time.monotonic() + self._NEXUS_START_TIMEOUT_SECONDS)
         self._nexus_waiting = transfer
-        self._mark_download_pending(row, mod, f"Started MO2/Nexus download: {nxm_url}")
+        self._set_download_status(row, mod, "Pending", f"Started MO2/Nexus download: {nxm_url}")
         self._stop_download_btn.setEnabled(True)
         QTimer.singleShot(2000, lambda: self._poll_nexus_download(transfer))
         return True
@@ -722,7 +722,7 @@ class KotorSyncTab(QWidget):
         if self._nexus_waiting is not None:
             row, mod = self._nexus_waiting.row, self._nexus_waiting.mod
             self._nexus_waiting = None
-            self._mark_download_stopped(row, mod, "Stopped waiting for the MO2/Nexus download.")
+            self._set_download_status(row, mod, "Stopped", "Stopped waiting for the MO2/Nexus download.")
         self._download_btn.setEnabled(self._download_missing_available)
         self._stop_download_btn.setEnabled(False)
 
@@ -811,7 +811,7 @@ class KotorSyncTab(QWidget):
             return
         row, mod, archive_path, _result, continue_queue = context
         if "stopped" in message.lower():
-            self._mark_download_stopped(row, mod, message)
+            self._set_download_status(row, mod, "Stopped", message)
             self._download_validation_continue_pending = False
             self._download_queue = []
             self._download_batch = []
@@ -842,35 +842,10 @@ class KotorSyncTab(QWidget):
             self._next_download_timer.start(self._DOWNLOAD_QUEUE_DELAY_MS)
 
 
-    def _mark_download_pending(self, row: QTreeWidgetItem, mod: dict, result: str):
+    def _set_download_status(self, row: QTreeWidgetItem, mod: dict, status: str, result: str):
         self._set_validation_row(
             row,
-            "Pending",
-            ArchiveService.kbuild_mod_name(mod),
-            ArchiveService.expected_archive_name(mod),
-            str(mod.get("archive_xxh3") or "").strip().lower(),
-            None,
-            "",
-            result,
-        )
-
-
-    def _mark_download_failed(self, row: QTreeWidgetItem, mod: dict, result: str):
-        self._set_validation_row(
-            row,
-            "Failed",
-            ArchiveService.kbuild_mod_name(mod),
-            ArchiveService.expected_archive_name(mod),
-            str(mod.get("archive_xxh3") or "").strip().lower(),
-            None,
-            "",
-            result,
-        )
-
-    def _mark_download_stopped(self, row: QTreeWidgetItem, mod: dict, result: str):
-        self._set_validation_row(
-            row,
-            "Stopped",
+            status,
             ArchiveService.kbuild_mod_name(mod),
             ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
