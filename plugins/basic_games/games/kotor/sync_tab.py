@@ -889,7 +889,6 @@ class KotorSyncTab(QWidget):
         worker = _FetchWorker(
             self._cache_path(),
             self._build_key(),
-            self._game.gameName(),
             self._BUILD_REPO,
             self._FETCH_TIMEOUT_SECONDS,
             str(self._kbuild_selector.currentData() or ""),

@@ -39,7 +39,6 @@ class _FetchWorker(QObject):
         self,
         cache_path: Path,
         build_key: str,
-        game_name: str,
         repo: str,
         timeout: int,
         selected_kbuild_name: str = "",
@@ -48,7 +47,6 @@ class _FetchWorker(QObject):
         super().__init__()
         self._cache_path = cache_path
         self._build_key = build_key
-        self._game_name = game_name
         self._repo = repo
         self._timeout = timeout
         self._selected_kbuild_name = selected_kbuild_name
