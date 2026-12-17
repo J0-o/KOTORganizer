@@ -202,8 +202,12 @@ class KotorTextureTab(QWidget):
             yield game_entry
 
 
-    def refresh(self):
-        self.schedule_refresh(immediate=True)
+    def refresh(self, *, force=False):
+        if force:
+            self._refresh_timer.stop()
+            self._refresh_now(force=True)
+        else:
+            self.schedule_refresh(immediate=True)
         patcher = getattr(self._game, "_patcher_controller", None)
         if patcher is not None:
             patcher.mod_indicators.refresh()
@@ -270,9 +274,7 @@ class KotorTextureTab(QWidget):
 
 
     def run_auto_fix_after_sync(self):
-        self._refresh_now(force=True)
-        self._auto_fix()
-        self._refresh_now(force=True)
+        self._auto_fix(force_refresh=True)
 
 
     def run_unhide_all_for_build(self):
@@ -531,7 +533,7 @@ class KotorTextureTab(QWidget):
         return visible_by_base
 
 
-    def _auto_fix(self):
+    def _auto_fix(self, *, force_refresh=False):
         hidden_count = 0
         failed_paths: set[Path] = set()
         while True:
@@ -565,7 +567,7 @@ class KotorTextureTab(QWidget):
             if not changed:
                 break
 
-        self.refresh()
+        self.refresh(force=force_refresh)
         message = f"[KOTOR Textures] Auto Fix complete: {hidden_count} hidden, {len(failed_paths)} failed."
         if failed_paths:
             logger.warning(message)
