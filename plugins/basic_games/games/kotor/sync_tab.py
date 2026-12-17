@@ -18,7 +18,7 @@ from PyQt6.QtGui import QBrush, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
+    QFileDialog,
     QHeaderView,
     QHBoxLayout,
     QLabel,
@@ -158,9 +158,10 @@ class KotorSyncTab(QWidget):
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
         self._summary_label = QLabel("0 mods")
-        self._kbuild_selector = QComboBox(self)
-        self._kbuild_selector.setMinimumContentsLength(19)
-        self._kbuild_selector.setToolTip("Select which of the latest three KBuilds Refresh should use.")
+        self._active_build_label = QLabel(self)
+        self._active_build_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._load_build_btn = QPushButton("Load Custom KBuild…", self)
+        self._load_build_btn.clicked.connect(self._choose_custom_kbuild)
         self._refresh_btn = QPushButton("Refresh")
         configure_refresh_button(self._refresh_btn)
         self._refresh_btn.clicked.connect(self._refresh_fetch_validate)
@@ -179,8 +180,8 @@ class KotorSyncTab(QWidget):
         header.addWidget(self._stop_download_btn)
         header.addWidget(self._summary_label)
         header.addStretch()
-        header.addWidget(QLabel("Build:"))
-        header.addWidget(self._kbuild_selector)
+        header.addWidget(self._active_build_label)
+        header.addWidget(self._load_build_btn)
         header.addWidget(self._sync_btn)
         layout.addLayout(header)
 
@@ -215,17 +216,24 @@ class KotorSyncTab(QWidget):
         self._details.setReadOnly(True)
         self._details.setVisible(False)
 
-        self._reload_kbuild_choices()
         self.refresh()
 
 
     def _refresh_fetch_validate(self):
         if self._download_start_blocked():
             return
-        self._set_download_missing_available(False)
-        self.refresh()
-        QTimer.singleShot(0, self._refresh_sync_skip_row_styles)
-        self._start_fetch_latest_manifest()
+        self._start_manifest_load()
+
+
+    def _choose_custom_kbuild(self):
+        if self._download_start_blocked():
+            return
+        profile = self._profile_build_dir()
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Load Custom KBuild", str(profile), "KBuild files (*.kbuild)",
+        )
+        if filename and profile == self._profile_build_dir() and not self._download_start_blocked():
+            self._start_manifest_load(Path(filename))
 
 
     def refresh(self):
@@ -233,9 +241,11 @@ class KotorSyncTab(QWidget):
         self._validated_for_sync = False
         self._update_sync_button_state()
         kbuild = self._read_cached_kbuild()
-        version_text = self._cached_kbuild_version_text()
+        selected_name = str((kbuild or {}).get("_selected_kson_name") or "")
+        self._active_build_label.setText(f"Build: {selected_name}" if selected_name else "")
+        version_text = _kbuild_version_text_from_name(selected_name or str((kbuild or {}).get("_source_url") or ""))
         if kbuild is None:
-            row = QTreeWidgetItem(["Info", "", "No cached KBuild", "", "", "", "", "Press Fetch", "", ""])
+            row = QTreeWidgetItem(["Info", "", "No cached KBuild", "", "", "", "", "Refresh or load a KBuild", "", ""])
             row.setData(
                 0,
                 Qt.ItemDataRole.UserRole,
@@ -247,7 +257,7 @@ class KotorSyncTab(QWidget):
                         f"Cache path: {self._cache_path()}",
                         f"KBuild version: {version_text}",
                         "",
-                        "Press Fetch to download the latest KBuild for this game.",
+                        "Refresh to fetch the latest KBuild, or load a custom KBuild from disk.",
                     ]
                 ),
             )
@@ -862,24 +872,19 @@ class KotorSyncTab(QWidget):
                 _log_warning(text)
 
 
-    def _start_fetch_latest_manifest(self):
+    def _start_manifest_load(self, custom_path: Path | None = None):
         thread = QThread(self)
         worker = _FetchWorker(
             self._cache_path(),
             self._build_key(),
             self._BUILD_REPO,
             self._FETCH_TIMEOUT_SECONDS,
-            str(self._kbuild_selector.currentData() or ""),
-            [
-                str(self._kbuild_selector.itemData(index) or "")
-                for index in range(self._kbuild_selector.count())
-                if self._kbuild_selector.itemData(index)
-            ],
+            custom_path,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self._finish_fetch_latest_manifest)
-        worker.failed.connect(self._fail_fetch_latest_manifest)
+        worker.finished.connect(self._finish_manifest_load)
+        worker.failed.connect(self._fail_manifest_load)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
@@ -887,109 +892,38 @@ class KotorSyncTab(QWidget):
         thread.finished.connect(self._clear_fetch_worker)
         self._fetch_thread = thread
         self._fetch_worker = worker
+        self._load_build_btn.setEnabled(False)
         self._refresh_btn.setEnabled(False)
         self._download_btn.setEnabled(False)
-        self._stop_download_btn.setEnabled(True)
         self._sync_btn.setEnabled(False)
-        self._summary_label.setText("Fetching KBuild...")
-        self._details.setPlainText("Fetching latest KBuild manifest...")
+        self._summary_label.setText("Loading KBuild..." if custom_path else "Fetching latest KBuild...")
         thread.start()
 
 
-    def _finish_fetch_latest_manifest(self, result: dict):
-        kbuild = result.get("kbuild") if isinstance(result.get("kbuild"), dict) else {}
-        self._reload_kbuild_choices(
-            result.get("available_kbuilds", []),
-            str(kbuild.get("_selected_kson_name") or ""),
-        )
+    def _finish_manifest_load(self, cache_path: Path, warning: str):
+        if cache_path != self._cache_path():
+            return
         self.refresh()
-        details = str(result.get("details") or "")
-        current = self._tree.currentItem()
-        if current is not None:
-            current.setData(0, Qt.ItemDataRole.UserRole, details)
-        self._details.setPlainText(details)
-        _log_info(f"KBuild loaded: {result.get('mod_count')} mod(s).")
-        for warning in result.get("warnings", []):
-            _log_warning(f"Fetch warning: {warning}")
+        if warning:
+            _log_warning(warning)
+            QMessageBox.warning(self, "KBuild refresh", warning)
         self._validate_archives()
 
 
-    def _fail_fetch_latest_manifest(self, message: str, errors: list[str]):
+    def _fail_manifest_load(self, message: str):
         _log_warning(f"Failed to load KBuild: {message}")
-        self._tree.clear()
-        row = QTreeWidgetItem(["Error", "", "Fetch failed", "", "", "", "", "See details", "", ""])
-        row.setData(
-            0,
-            Qt.ItemDataRole.UserRole,
-            "\n".join(
-                [
-                    f"Failed to fetch the latest KBuild for {self._game.gameName()}.",
-                    "",
-                    message,
-                    *(["", "Fetch warnings:", *errors] if errors else []),
-                ]
-            ),
-        )
-        self._tree.addTopLevelItem(row)
-        self._tree.setCurrentItem(row)
-        self._summary_label.setText("0 mods")
-        self._set_download_missing_available(False)
-        self._update_details()
+        self._summary_label.setText("KBuild load failed")
+        QMessageBox.warning(self, "Could not load KBuild", message)
 
 
     def _clear_fetch_worker(self):
         self._fetch_thread = None
         self._fetch_worker = None
         if self._validation_thread is None:
+            self._load_build_btn.setEnabled(True)
             self._refresh_btn.setEnabled(True)
             self._download_btn.setEnabled(self._download_missing_available)
         self._update_sync_button_state()
-
-
-    def _reload_kbuild_choices(self, names=None, selected_name: str = ""):
-        if names is None:
-            names = [
-                path.name
-                for path in self._profile_build_dir().glob("*")
-                if path.is_file() and path.name != self._cache_path().name and self._is_game_kbuild_name(path.name)
-            ]
-            names = sorted(names, key=self._kbuild_name_sort_key, reverse=True)[:3]
-            cached = self._read_cached_kbuild()
-            if cached is not None:
-                selected_name = str(cached.get("_selected_kson_name") or "")
-        choices = [str(name) for name in names if str(name)]
-        self._kbuild_selector.clear()
-        for name in choices:
-            version_text = _kbuild_version_text_from_name(name)
-            self._kbuild_selector.addItem(version_text, name)
-            self._kbuild_selector.setItemData(
-                self._kbuild_selector.count() - 1,
-                name,
-                Qt.ItemDataRole.ToolTipRole,
-            )
-        if not choices:
-            self._kbuild_selector.addItem("unknown", "")
-        selected_index = self._kbuild_selector.findData(selected_name)
-        if selected_index >= 0:
-            self._kbuild_selector.setCurrentIndex(selected_index)
-        self._kbuild_selector.setEnabled(bool(choices))
-
-
-    def _is_game_kbuild_name(self, name: str) -> bool:
-        lowered = Path(name).name.lower()
-        if not lowered.endswith(BUILD_SUFFIX):
-            return False
-        if self._build_key() == "kotor2":
-            return lowered.startswith("kotor2")
-        return lowered.startswith("kotor") and not lowered.startswith("kotor2")
-
-
-    @staticmethod
-    def _kbuild_name_sort_key(name: str) -> tuple[str, str]:
-        lowered = Path(name).stem.lower()
-        match = re.search(r"(\d{8}[_-]?\d{6})", lowered)
-        timestamp = match.group(1).replace("_", "").replace("-", "") if match else ""
-        return timestamp, lowered
 
 
     def _update_details(self):
@@ -1120,6 +1054,7 @@ class KotorSyncTab(QWidget):
         thread.finished.connect(self._clear_validation_worker)
         self._validation_thread = thread
         self._validation_worker = worker
+        self._load_build_btn.setEnabled(False)
         self._refresh_btn.setEnabled(False)
         self._download_btn.setEnabled(False)
         self._stop_download_btn.setEnabled(True)
@@ -1197,6 +1132,7 @@ class KotorSyncTab(QWidget):
         self._validation_thread = None
         self._validation_worker = None
         if self._fetch_thread is None:
+            self._load_build_btn.setEnabled(True)
             self._refresh_btn.setEnabled(True)
             self._download_btn.setEnabled(self._download_missing_available)
         self._stop_download_btn.setEnabled(False)
@@ -1596,44 +1532,6 @@ class KotorSyncTab(QWidget):
 
     def _sync_skip_state_path(self) -> Path:
         return Path(self._organizer.profilePath()) / f"{self._build_key()}_sync_skips.json"
-
-
-    def _cached_kbuild_version_text(self) -> str:
-        cache_path = self._cache_path()
-        source_url = ""
-        selected_name = ""
-        if cache_path.exists():
-            try:
-                kbuild = load_kbuild(cache_path)
-                source_url = str(kbuild.get("_source_url") or "")
-                selected_name = str(kbuild.get("_selected_kson_name") or "")
-            except Exception:
-                source_url = ""
-        for name in (selected_name, Path(source_url).name if source_url else "", cache_path.name):
-            version_text = _kbuild_version_text_from_name(name)
-            if version_text != "unknown":
-                return version_text
-        return self._latest_local_kbuild_version_text()
-
-
-    def _latest_local_kbuild_version_text(self) -> str:
-        candidates = [
-            _kbuild_version_text_from_name(path.name)
-            for path in self._profile_build_dir().glob("*")
-            if path.is_file() and path.name != self._cache_path().name
-            and self._is_game_kbuild_path(path.name)
-        ]
-        known = [candidate for candidate in candidates if candidate != "unknown"]
-        return max(known) if known else "unknown"
-
-
-    def _is_game_kbuild_path(self, path: str) -> bool:
-        name = Path(path).name.lower()
-        if not name.endswith(BUILD_SUFFIX):
-            return False
-        if self._build_key() == "kotor2":
-            return name.startswith("kotor2")
-        return name.startswith("kotor") and not name.startswith("kotor2")
 
 
     def _archive_path(self, *archive_names: str) -> Path | None:

@@ -1,10 +1,10 @@
 import html
 import json
 import re
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -31,184 +31,116 @@ def _kbuild_version_text_from_name(name: str) -> str:
 
 
 class _FetchWorker(QObject):
-    finished = pyqtSignal(object)
-    failed = pyqtSignal(str, object)
+    finished = pyqtSignal(object, str)
+    failed = pyqtSignal(str)
 
 
-    def __init__(
-        self,
-        cache_path: Path,
-        build_key: str,
-        repo: str,
-        timeout: int,
-        selected_kbuild_name: str = "",
-        known_kbuild_names: list[str] | None = None,
-    ):
+    def __init__(self, cache_path: Path, build_key: str, repo: str, timeout: int, custom_path: Path | None = None):
         super().__init__()
         self._cache_path = cache_path
         self._build_key = build_key
         self._repo = repo
         self._timeout = timeout
-        self._selected_kbuild_name = selected_kbuild_name
-        self._known_kbuild_names = set(known_kbuild_names or [])
-
+        self._custom_path = custom_path
 
     def run(self):
-        errors: list[str] = []
-        remote_sources: dict[str, str] = {}
-        self._cache_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            for _remote_kbuild, remote_data, source_url, remote_name in self._download_kbuilds():
-                remote_path = self._cache_path.parent / remote_name
-                remote_path.write_bytes(remote_data)
-                remote_sources[remote_name] = source_url
-        except Exception as exc:
-            errors.append(str(exc))
+            warning = ""
+            if self._custom_path is not None:
+                selected = self._custom_path
+                build = load_kbuild(selected)
+                self._check_build(build)
+                build["_custom_kbuild_path"] = str(selected.resolve())
+                build["_source_url"] = selected.resolve().as_uri()
+                build.pop("_fetched_at", None)
+            else:
+                try:
+                    name, data, url, build = self._download_latest()
+                except Exception as error:
+                    try:
+                        selected, build = self._local_fallback()
+                    except RuntimeError as fallback_error:
+                        raise RuntimeError(f"{error}\n{fallback_error}") from error
+                    active_name = build.get("_selected_kson_name") if selected == self._cache_path else selected.name
+                    warning = f"Could not fetch the latest KBuild. Using {active_name or selected.name}. {error}"
+                else:
+                    selected = self._cache_path.parent / name
+                    self._write_file(selected, data)
+                    build.pop("_custom_kbuild_path", None)
+                    build["_source_url"] = url
+                    build["_fetched_at"] = datetime.now(timezone.utc).isoformat()
+            if selected != self._cache_path:
+                build["_selected_kson_name"] = selected.name
+                self._write_file(self._cache_path, json.dumps(build, indent=2).encode("utf-8"))
+            self.finished.emit(self._cache_path, warning)
+        except Exception as error:
+            self.failed.emit(str(error))
 
+
+    @staticmethod
+    def _write_file(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        temp = Path(stream.name)
         try:
-            selected_name = self._selected_kbuild_name_after_fetch(remote_sources)
-            selected_path, kbuild = self._latest_local_kbuild(selected_name)
-            source_url = remote_sources.get(selected_path.name, "")
-            if source_url:
-                kbuild["_source_url"] = source_url
-                kbuild["_fetched_at"] = datetime.now(timezone.utc).isoformat()
-            kbuild["_selected_kson_name"] = selected_path.name
-            self._cache_path.write_text(json.dumps(kbuild, indent=2), encoding="utf-8")
-            available_kbuilds = self._available_local_kbuilds()
-            mod_count = len([mod for mod in kbuild.get("mods", []) if ArchiveService.kbuild_mod_name(mod)])
-            details = [
-                f"Loaded {mod_count} mods for {kbuild.get('game') or self._build_key}.",
-                f"KBuild version: {_kbuild_version_text_from_name(selected_path.name)}",
-                f"Selected KBuild: {selected_path}",
-                f"Source URL: {kbuild.get('_source_url') or '(local file)'}",
-                f"Cache file: {self._cache_path}",
-            ]
-            if errors:
-                details.extend(["", "Fetch warnings:", *errors])
-            self.finished.emit(
-                {
-                    "selected_path": str(selected_path),
-                    "kbuild": kbuild,
-                    "available_kbuilds": available_kbuilds,
-                    "mod_count": mod_count,
-                    "details": "\n".join(details),
-                    "warnings": errors,
-                }
-            )
-        except Exception as exc:
-            self.failed.emit(str(exc), errors)
+            with stream:
+                stream.write(data)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
-    def _selected_kbuild_name_after_fetch(self, remote_sources: dict[str, str]) -> str:
-        selected_name = self._selected_kbuild_name
-        if not remote_sources:
-            return selected_name
-        newest_remote = max(remote_sources, key=self._kbuild_sort_key)
-        if (
-            newest_remote not in self._known_kbuild_names
-            and self._kbuild_sort_key(newest_remote) > self._kbuild_sort_key(selected_name)
-        ):
-            return newest_remote
-        return selected_name
+    def _check_build(self, build):
+        game = str(build.get("game") or "").strip().casefold()
+        if game in {"kotor", "kotor2"} and game != self._build_key:
+            raise ValueError(f"This KBuild is for {game}. The active game is {self._build_key}.")
+        mods = build.get("mods")
+        if not isinstance(mods, list) or not any(ArchiveService.kbuild_mod_name(mod) for mod in mods):
+            raise ValueError("The KBuild contains no mod entries.")
 
 
-    def _download_kbuilds(self) -> list[tuple[dict, bytes, str, str]]:
-        errors: list[str] = []
+    def _download_latest(self):
+        errors = []
         for branch in ("main", "master"):
             try:
-                downloads: list[tuple[dict, bytes, str, str]] = []
-                for source_url, file_name in self._latest_kbuild_raw_urls(branch):
-                    try:
-                        data = self._download_bytes(source_url)
-                        kbuild = load_kbuild_bytes(data, file_name)
-                        mods = kbuild.get("mods", [])
-                        if isinstance(mods, list) and any(ArchiveService.kbuild_mod_name(mod) for mod in mods):
-                            downloads.append((kbuild, data, source_url, file_name))
-                        else:
-                            errors.append(f"{source_url} -> no mod entries found")
-                    except Exception as exc:
-                        errors.append(f"{source_url} -> {exc}")
-                if downloads:
-                    return downloads
-            except Exception as exc:
-                errors.append(f"{self._repo}/{branch} -> {exc}")
-        raise RuntimeError("Unable to fetch a usable KBuild manifest.\n\n" + "\n".join(errors))
+                tree_url = f"https://api.github.com/repos/{self._repo}/git/trees/{branch}?recursive=1"
+                tree = json.loads(self._download_bytes(tree_url))
+                paths = [item["path"] for item in tree.get("tree", []) if item.get("type") == "blob"
+                         and self._is_game_kbuild_path(item["path"]) and Path(item["path"]).name.casefold() != self._cache_path.name.casefold()]
+                if not paths:
+                    raise ValueError(f"No published {self._build_key} KBuild found.")
+                latest = max(paths, key=self._kbuild_sort_key)
+                url = f"https://raw.githubusercontent.com/{self._repo}/{branch}/{quote(latest)}"
+                data = self._download_bytes(url)
+                name = Path(latest).name
+                build = load_kbuild_bytes(data, name)
+                self._check_build(build)
+                return name, data, url, build
+            except Exception as error:
+                errors.append(f"{branch}: {error}")
+        raise RuntimeError("\n".join(errors))
 
 
-    def _latest_kbuild_raw_urls(self, branch: str) -> list[tuple[str, str]]:
-        tree_url = f"https://api.github.com/repos/{self._repo}/git/trees/{branch}?recursive=1"
-        payload = json.loads(self._download_text(tree_url))
-        files = [
-            str(item.get("path", ""))
-            for item in payload.get("tree", [])
-            if item.get("type") == "blob" and self._is_game_kbuild_path(str(item.get("path", "")))
-        ]
-        if not files:
-            raise RuntimeError(f"No {self._build_key} build files (.kbuild) found on {branch}.")
-        latest = sorted(files, key=self._kbuild_sort_key, reverse=True)[:3]
-        return [
-            (f"https://raw.githubusercontent.com/{self._repo}/{branch}/{quote(path)}", Path(path).name)
-            for path in latest
-        ]
-
-
-    def _available_local_kbuilds(self) -> list[str]:
-        candidates = [
-            path.name
-            for path in self._cache_path.parent.glob("*")
-            if path.is_file() and path.name != self._cache_path.name and self._is_game_kbuild_path(path.name)
-        ]
-        return sorted(candidates, key=self._kbuild_sort_key, reverse=True)[:3]
-
-
-    def _latest_local_kbuild(self, selected_name: str = "") -> tuple[Path, dict]:
-        candidates = []
-        for path in self._cache_path.parent.glob("*"):
-            if not path.is_file() or path.name == self._cache_path.name:
-                continue
-            if self._is_game_kbuild_path(path.name):
-                candidates.append(path)
-        if not candidates and self._cache_path.exists():
-            candidates.append(self._cache_path)
-        if not candidates:
-            raise RuntimeError(f"No local {self._build_key} .kbuild files are available.")
-
-        errors: list[str] = []
-        ordered = sorted(candidates, key=lambda item: self._kbuild_sort_key(item.name), reverse=True)
-        if selected_name:
-            selected = next((path for path in ordered if path.name == selected_name), None)
-            if selected is not None:
-                ordered.remove(selected)
-                ordered.insert(0, selected)
-        for path in ordered:
+    def _local_fallback(self):
+        candidates = sorted((p for p in self._cache_path.parent.glob("*.kbuild")
+                             if p != self._cache_path and self._is_game_kbuild_path(p.name)),
+                            key=lambda p: self._kbuild_sort_key(p.name), reverse=True)
+        for path in [self._cache_path, *candidates]:
             try:
-                kbuild = load_kbuild(path)
-                mods = kbuild.get("mods", [])
-                if isinstance(mods, list) and any(ArchiveService.kbuild_mod_name(mod) for mod in mods):
-                    return path, kbuild
-                errors.append(f"{path.name}: no mod entries found")
-            except Exception as exc:
-                errors.append(f"{path.name}: {exc}")
-        raise RuntimeError("No usable local .kbuild files are available.\n\n" + "\n".join(errors))
+                build = load_kbuild(path)
+                self._check_build(build)
+                if path != self._cache_path:
+                    build.pop("_custom_kbuild_path", None)
+                return path, build
+            except Exception:
+                continue
+        raise RuntimeError("No usable cached KBuild is available.")
 
 
-    def _download_text(self, url: str) -> str:
+    def _download_bytes(self, url):
         request = Request(url, headers={"User-Agent": "KOTORganizer-MO2-SyncTab/1.0"})
-        try:
-            with urlopen(request, timeout=self._timeout) as response:
-                charset = response.headers.get_content_charset() or "utf-8"
-                return response.read().decode(charset, errors="replace")
-        except URLError as exc:
-            raise RuntimeError(str(exc)) from exc
-
-
-    def _download_bytes(self, url: str) -> bytes:
-        request = Request(url, headers={"User-Agent": "KOTORganizer-MO2-SyncTab/1.0"})
-        try:
-            with urlopen(request, timeout=self._timeout) as response:
-                return response.read()
-        except URLError as exc:
-            raise RuntimeError(str(exc)) from exc
+        with urlopen(request, timeout=self._timeout) as response:
+            return response.read()
 
 
     def _is_game_kbuild_path(self, path: str) -> bool:
@@ -256,7 +188,9 @@ class _SyncWorker(QObject):
                 manifest = load_kbuild(self._kbuild_path)
                 selected = manifest.get("_selected_kson_name", "")
                 if selected and Path(selected).name == selected and selected.lower().endswith(BUILD_SUFFIX):
-                    self.slides_ready.emit(load_build_slides(self._profile_path / selected, manifest.get("mods", [])))
+                    package = Path(manifest.get("_custom_kbuild_path") or self._profile_path / selected)
+                    if package.name == selected:
+                        self.slides_ready.emit(load_build_slides(package, manifest.get("mods", [])))
             except Exception as exc:
                 preview_warning = f"Slideshow unavailable: {exc}"
             result = install_kbuild(
