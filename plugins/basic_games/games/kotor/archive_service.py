@@ -397,10 +397,6 @@ class ArchiveService:
         return ""
 
     @staticmethod
-    def _kbuild_mod_name(mod) -> str:
-        return ArchiveService.kbuild_mod_name(mod)
-
-    @staticmethod
     def is_tslrcm_installer_path(path: Path) -> bool:
         if not path.exists() or not path.is_file():
             return False

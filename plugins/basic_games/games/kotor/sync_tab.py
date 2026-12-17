@@ -266,7 +266,7 @@ class KotorSyncTab(QWidget):
         fetched_at = str(kbuild.get("_fetched_at") or "")
         patch_order_count = self._patch_order_count(kbuild.get("tslpatch_order"))
         for mod in mods:
-            mod_name = self._kbuild_mod_name(mod)
+            mod_name = ArchiveService.kbuild_mod_name(mod)
             if not mod_name:
                 continue
             skipped = self._kbuild_mod_skipped(mod) if isinstance(mod, dict) else False
@@ -372,7 +372,7 @@ class KotorSyncTab(QWidget):
         if self._row_is_sync_skipped(row):
             QTimer.singleShot(0, self._process_next_download)
             return
-        mod_name = self._kbuild_mod_name(mod)
+        mod_name = ArchiveService.kbuild_mod_name(mod)
         archive_name = self._expected_archive_name(mod)
         if archive_name:
             existing_archive_path = self._row_archive_path(row)
@@ -427,7 +427,7 @@ class KotorSyncTab(QWidget):
         failed = [(row, mod) for row, mod in batch if row.text(0) not in {"Hash OK", "Empty OK"}]
         summary = f"Downloaded and validated: {len(succeeded)}\nNeeds manual download: {len(failed)}"
         if failed:
-            names = [self._kbuild_mod_name(mod) for _row, mod in failed]
+            names = [ArchiveService.kbuild_mod_name(mod) for _row, mod in failed]
             displayed_names = names[:8]
             summary += "\n\nManual downloads:\n" + "\n".join(f"• {name}" for name in displayed_names)
             if len(names) > len(displayed_names):
@@ -734,7 +734,7 @@ class KotorSyncTab(QWidget):
         self._set_validation_row(
             row,
             "Hashing",
-            self._kbuild_mod_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
             self._expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             archive_path,
@@ -816,7 +816,7 @@ class KotorSyncTab(QWidget):
         self._set_validation_row(
             row,
             "Hash Fail",
-            self._kbuild_mod_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
             self._expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             archive_path,
@@ -843,7 +843,7 @@ class KotorSyncTab(QWidget):
         self._set_validation_row(
             row,
             "Pending",
-            self._kbuild_mod_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
             self._expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
@@ -856,7 +856,7 @@ class KotorSyncTab(QWidget):
         self._set_validation_row(
             row,
             "Failed",
-            self._kbuild_mod_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
             self._expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
@@ -868,7 +868,7 @@ class KotorSyncTab(QWidget):
         self._set_validation_row(
             row,
             "Stopped",
-            self._kbuild_mod_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
             self._expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
@@ -1522,7 +1522,7 @@ class KotorSyncTab(QWidget):
             self._set_validation_row(
                 row,
                 "Skip",
-                self._kbuild_mod_name(mod),
+                ArchiveService.kbuild_mod_name(mod),
                 self._expected_archive_name(mod),
                 str(mod.get("archive_xxh3") or "").strip().lower(),
                 None,
@@ -1546,7 +1546,7 @@ class KotorSyncTab(QWidget):
         skipped = self._kbuild_mod_skipped(mod)
         details = "\n".join(
             [
-                f"Mod: {self._kbuild_mod_name(mod)}",
+                f"Mod: {ArchiveService.kbuild_mod_name(mod)}",
                 f"Sync: {'Skipped' if skipped else 'Included'}",
                 f"Archive name: {self._display_archive_name(mod) or '(none)'}",
                 f"Cache file: {self._cache_path()}",
@@ -1588,13 +1588,13 @@ class KotorSyncTab(QWidget):
                 mod = row.data(0, Qt.ItemDataRole.UserRole + 1)
                 if not isinstance(mod, dict) or not self._row_is_sync_skipped(row):
                     continue
-                skipped_keys.add((self._kbuild_mod_name(mod), str(mod.get("priority") or "").strip()))
+                skipped_keys.add((ArchiveService.kbuild_mod_name(mod), str(mod.get("priority") or "").strip()))
 
             filtered_mods = []
             for mod in mods:
                 if not isinstance(mod, dict):
                     continue
-                key = (self._kbuild_mod_name(mod), str(mod.get("priority") or "").strip())
+                key = (ArchiveService.kbuild_mod_name(mod), str(mod.get("priority") or "").strip())
                 if key in skipped_keys or self._kbuild_mod_skipped(mod):
                     continue
                 filtered_mods.append(mod)
@@ -1743,7 +1743,7 @@ class KotorSyncTab(QWidget):
             return "", ""
         payload, error = self._query_deadlystream_metadata(url)
         if payload is None:
-            return None, f"DeadlyScraper version query failed for {self._kbuild_mod_name(mod)}: {error}"
+            return None, f"DeadlyScraper version query failed for {ArchiveService.kbuild_mod_name(mod)}: {error}"
         current_release_date = self._normalize_release_date(
             str(
                 payload.get("LatestVersionReleaseDate")
@@ -1780,7 +1780,7 @@ class KotorSyncTab(QWidget):
                     version_label,
                     f"DeadlyScraper selected DeadlyStream version {version_label} for release date {expected_release_date}.",
                 )
-        return None, f"No DeadlyStream version matches KBuild release date {expected_release_date} for {self._kbuild_mod_name(mod)}."
+        return None, f"No DeadlyStream version matches KBuild release date {expected_release_date} for {ArchiveService.kbuild_mod_name(mod)}."
 
     @staticmethod
     def _is_tslrcm_expected_archive_name(name: str) -> bool:
@@ -1847,7 +1847,7 @@ class KotorSyncTab(QWidget):
             "uninstalled": "false",
             "gameName": self._nexus_game_name() if repository.lower() == "nexus" else self._build_key(),
             "name": archive_path.stem,
-            "modName": self._kbuild_mod_name(mod),
+            "modName": ArchiveService.kbuild_mod_name(mod),
             "version": str(mod.get("version") or "").strip(),
             "newestVersion": str(mod.get("version") or "").strip(),
             "manualURL": url,
@@ -1902,13 +1902,13 @@ class KotorSyncTab(QWidget):
         mods = kbuild.get("mods", [])
         if not isinstance(mods, list):
             return
-        target_name = self._kbuild_mod_name(mod)
+        target_name = ArchiveService.kbuild_mod_name(mod)
         target_priority = str(mod.get("priority") or "").strip()
         updated = False
         for item in mods:
             if not isinstance(item, dict):
                 continue
-            if self._kbuild_mod_name(item) != target_name:
+            if ArchiveService.kbuild_mod_name(item) != target_name:
                 continue
             if target_priority and str(item.get("priority") or "").strip() != target_priority:
                 continue
@@ -1964,7 +1964,7 @@ class KotorSyncTab(QWidget):
         skipped_mods = self._read_persisted_sync_skips()
         if skipped:
             entry = {
-                "mod_name": self._kbuild_mod_name(mod),
+                "mod_name": ArchiveService.kbuild_mod_name(mod),
                 "priority": str(mod.get("priority") or "").strip(),
                 "url": str(mod.get("url") or "").strip(),
                 "archive_name": self._expected_archive_name(mod),
@@ -1972,7 +1972,7 @@ class KotorSyncTab(QWidget):
             for key in keys:
                 skipped_mods[key] = entry
         else:
-            mod_name = self._kbuild_mod_name(mod).casefold()
+            mod_name = ArchiveService.kbuild_mod_name(mod).casefold()
             for key in list(skipped_mods):
                 value = skipped_mods.get(key)
                 value_name = str(value.get("mod_name") or "").strip().casefold() if isinstance(value, dict) else ""
@@ -2010,7 +2010,7 @@ class KotorSyncTab(QWidget):
 
 
     def _sync_skip_keys(self, mod: dict) -> set[str]:
-        mod_name = self._kbuild_mod_name(mod).casefold()
+        mod_name = ArchiveService.kbuild_mod_name(mod).casefold()
         if not mod_name:
             return set()
         keys = {f"{mod_name}|name"}
@@ -2027,21 +2027,11 @@ class KotorSyncTab(QWidget):
 
 
     def _sync_skip_legacy_key(self, mod: dict) -> str:
-        mod_name = self._kbuild_mod_name(mod).casefold()
+        mod_name = ArchiveService.kbuild_mod_name(mod).casefold()
         if not mod_name:
             return ""
         priority = str(mod.get("priority") or "").strip()
         return f"{mod_name}|priority:{priority}"
-
-
-    @staticmethod
-    def _kbuild_mod_name(mod) -> str:
-        if isinstance(mod, dict):
-            name = mod.get("mod_name") or mod.get("name") or mod.get("Mod Name")
-            return str(name).strip() if name else ""
-        if isinstance(mod, str):
-            return mod.strip()
-        return ""
 
 
     @staticmethod
