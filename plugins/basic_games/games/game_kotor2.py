@@ -1,5 +1,4 @@
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -18,17 +17,10 @@ if _shared_dir_str not in sys.path:
     _shared_dir_added = True
 
 import mobase
-from PyQt6.QtCore import QDir
-from PyQt6.QtWidgets import QMainWindow
 
 from basic_games.basic_game import BasicGame
-from basic_games.basic_features import (
-    BasicLocalSavegames,
-    BasicGameSaveGameInfo,
-)
 from import_probe import KOTOR2_IMPORT_PROBE
 from shared_game import KotorGameMixin, KotorModDataCheckerBase
-from saves_tab import KotorSaveGame, parse_kotor_save_metadata
 
 logger = logging.getLogger("mobase")
 logger.info(
@@ -42,15 +34,7 @@ class Kotor2ModDataChecker(KotorModDataCheckerBase):
 
 class StarWarsKotor2Game(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
 
-    def __init__(self):
-        BasicGame.__init__(self)
-        mobase.IPluginFileMapper.__init__(self)
-        self._texture_tab = None
-        self._patcher_controller = None
-        self._sync_tab = None
-        self._info_tab = None
-        self._platform_logged = False
-
+    _data_checker = Kotor2ModDataChecker
     Name = "STAR WARS Knights of the Old Republic II The Sith Lords"
     Author = "J"
     Version = "2.4.0"
@@ -72,34 +56,6 @@ class StarWarsKotor2Game(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
     )
 
 
-    def init(self, organizer: mobase.IOrganizer) -> bool:
-        super().init(organizer)
-        self._organizer = organizer
-
-        self._register_feature(BasicLocalSavegames(self))
-        self._register_feature(BasicGameSaveGameInfo(KotorSaveGame, parse_kotor_save_metadata))
-        self._register_feature(Kotor2ModDataChecker())
-        organizer.onUserInterfaceInitialized(self._init_custom_tabs)
-        organizer.onAboutToRun(self._before_run)
-
-        try:
-            mg = self._organizer.managedGame()
-            if mg and (mg == self or mg.gameName() == self.gameName()) and self.gameDirectory().exists():
-                self._log_platform_once(force=True)
-        except Exception:
-            logger.info("[KOTOR2] Platform logging failed")
-
-        if self._organizer.managedGame() and self._organizer.managedGame().gameName() == self.gameName():
-            for d in self.game_directories():
-                os.makedirs(d.absolutePath(), exist_ok=True)
-
-        return True
-
-
-    def _init_custom_tabs(self, main_window: QMainWindow):
-        self._init_custom_tabs_common(main_window)
-
-
     def iniFiles(self):
         return [self.gameDirectory().absoluteFilePath("swkotor2.ini")]
 
@@ -112,16 +68,6 @@ class StarWarsKotor2Game(KotorGameMixin, BasicGame, mobase.IPluginFileMapper):
             mobase.ExecutableInfo("KOTOR2", exe_path),
             *self._kpm_executables(exe_path),
         ]
-
-
-    def listSaves(self, folder: QDir) -> list[mobase.ISaveGame]:
-        saves = []
-        root = Path(folder.absolutePath())
-        for sub in root.iterdir():
-            if sub.is_dir() and any(f.suffix == ".sav" for f in sub.iterdir()):
-                saves.append(KotorSaveGame(sub))
-        return saves
-
 
 
 def createPlugin() -> mobase.IPluginGame:

@@ -1,3 +1,4 @@
+import os
 import winreg
 from pathlib import Path
 
@@ -5,6 +6,8 @@ import mobase
 from PyQt6.QtCore import QCoreApplication, QDir, QSettings, Qt, QTimer
 from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 
+from basic_games.basic_features import BasicGameSaveGameInfo, BasicLocalSavegames
+from saves_tab import KotorSaveGame, parse_kotor_save_metadata
 from info_tab import KotorInfoTab
 from kpm import EXECUTABLE_TITLE, LAUNCHER
 from kpm_tab import KpmTab, kpm_directory
@@ -23,6 +26,48 @@ class KotorGameMixin:
     _workshop_app_id = ""
     _workshop_game_name = "KOTOR"
     _workshop_warning_text = ""
+
+    def __init__(self):
+        super().__init__()
+        mobase.IPluginFileMapper.__init__(self)
+        self._texture_tab = None
+        self._patcher_controller = None
+        self._sync_tab = None
+        self._info_tab = None
+        self._platform_logged = False
+
+    def init(self, organizer: mobase.IOrganizer) -> bool:
+        super().init(organizer)
+        self._organizer = organizer
+
+        self._register_feature(BasicLocalSavegames(self))
+        self._register_feature(BasicGameSaveGameInfo(KotorSaveGame, parse_kotor_save_metadata))
+        self._register_feature(self._data_checker())
+        organizer.onUserInterfaceInitialized(self._init_custom_tabs_common)
+        organizer.onAboutToRun(self._before_run)
+
+        try:
+            mg = self._organizer.managedGame()
+            if mg and (mg == self or mg.gameName() == self.gameName()) and self.gameDirectory().exists():
+                self._log_platform_once(force=True)
+        except Exception:
+            self._logger.info("[%s] Platform logging failed", self._log_prefix)
+
+        if self._organizer.managedGame() and self._organizer.managedGame().gameName() == self.gameName():
+            for d in self.game_directories():
+                os.makedirs(d.absolutePath(), exist_ok=True)
+
+        return True
+
+
+    def listSaves(self, folder: QDir) -> list[mobase.ISaveGame]:
+        saves = []
+        root = Path(folder.absolutePath())
+        for sub in root.iterdir():
+            if sub.is_dir() and any(f.suffix == ".sav" for f in sub.iterdir()):
+                saves.append(KotorSaveGame(sub))
+        return saves
+
 
     def _kpm_executables(self, game_exe):
         launcher = kpm_directory() / LAUNCHER
