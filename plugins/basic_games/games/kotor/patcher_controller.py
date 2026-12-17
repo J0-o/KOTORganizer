@@ -610,6 +610,69 @@ class PatcherController(QWidget):
         return temp_mod
 
 
+    def _run_patch_entry(self, entry, output, inputs, workspace, exe_path, temp_root, log_dir, build_profile):
+        label = f"{entry.mod_name} / {entry.patch_name}"
+        started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        temp_mod = None
+        live_output = raw_install_log = prepare_log = ""
+        status = "STOPPED"
+        errors = warnings = 0
+        mods = self._organizer.modList()
+        try:
+            temp_mod = self._stage_patch_for_run(entry, temp_root)
+            prepare_log = self._prepare_entry(entry, output.name, inputs, workspace)
+            workspace.finish_prepare()
+            self._append_status_text(prepare_log)
+            if not self._stop_patcher_requested:
+                self._append_live_status_text("\n\nHoloPatcher live log:\n")
+                cmd = [
+                    str(exe_path), "--install", "--game-dir", str(workspace.root),
+                    "--tslpatchdata", str(temp_mod / "tslpatchdata"), "--yes", "--non-interactive",
+                ]
+                returncode, live_output = self._run_holopatcher_process(cmd, self._append_live_status_text)
+                install_log = temp_mod / "installlog.txt"
+                if install_log.exists():
+                    shutil.copy2(install_log, log_dir / f"{self._safe_name(label)}.txt")
+                    raw_install_log = install_log.read_text(encoding="utf-8", errors="ignore").strip()
+                errors, warnings, aborted = self._parse_install_log_summary(raw_install_log + "\n" + live_output)
+                if raw_install_log and not live_output.strip():
+                    self._append_live_status_text(f"\nHoloPatcher log:\n{raw_install_log}\n")
+                if not self._stop_patcher_requested:
+                    if returncode or aborted or errors:
+                        errors = max(1, errors)
+                        status = "FAILED: install log reported errors"
+                    else:
+                        if self._organizer.profilePath() != build_profile:
+                            raise RuntimeError("Profile changed during patch build.")
+                        workspace.publish(output)
+                        if not mods.setActive(output.name, True):
+                            raise RuntimeError(f"Could not activate {output.name}")
+                        status = "SUCCESS"
+        except Exception as error:
+            status = f"ERROR: {error}"
+        self._append_status_text(f"  {status}")
+        self._current_patcher_process = None
+        try:
+            metadata = json.loads(existing_output_marker(output).read_text(encoding="utf-8"))
+            metadata["last_run"] = {
+                "started_at": started,
+                "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "result": status,
+                "log": (raw_install_log or live_output or prepare_log).splitlines(),
+            }
+            write_output_marker(output, metadata)
+            output_mod = mods.getMod(output.name)
+            if output_mod is not None:
+                self._organizer.modDataChanged(output_mod)
+        finally:
+            if temp_mod is not None:
+                try:
+                    self._remove_tree_if_exists(temp_mod)
+                except OSError as error:
+                    logger.warning("Could not clean patch staging folder %s: %s", temp_mod, error)
+        return status, errors, warnings
+
+
     def _run_patcher(self):
         if self._building:
             return
@@ -666,88 +729,20 @@ class PatcherController(QWidget):
                 self._set_runner_activity(f"Running {index}/{len(enabled_entries)}")
                 self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}")
 
-                started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                temp_mod = None
-                live_output = raw_install_log = prepare_log = ""
-                status_line = "STOPPED"
-                try:
-                    temp_mod = self._stage_patch_for_run(entry, temp_root)
-                    inputs = [root / name for name in reversed(order[:order.index(output.name)]) if name in active]
-                    temp_patch = temp_mod / "tslpatchdata"
-                    cmd = [
-                        str(exe_path),
-                        "--install",
-                        "--game-dir",
-                        str(patcher_dir),
-                        "--tslpatchdata",
-                        str(temp_patch),
-                        "--yes",
-                        "--non-interactive",
-                    ]
-                    prepare_log = self._prepare_entry(entry, output.name, inputs, workspace)
-                    workspace.finish_prepare()
-                    self._append_status_text(prepare_log)
-                    if self._stop_patcher_requested:
-                        break
-                    self._append_live_status_text("\n\nHoloPatcher live log:\n")
-                    returncode, live_output = self._run_holopatcher_process(
-                        cmd,
-                        self._append_live_status_text,
-                    )
-                    install_log = temp_mod / "installlog.txt"
-                    if install_log.exists():
-                        shutil.copy2(install_log, log_dir / f"{self._safe_name(label)}.txt")
-                        raw_install_log = install_log.read_text(encoding="utf-8", errors="ignore").strip()
-                    patch_error_count, patch_warning_count, patch_aborted = self._parse_install_log_summary(
-                        raw_install_log + "\n" + live_output)
-                    if (returncode or patch_aborted) and not self._stop_patcher_requested:
-                        patch_error_count = max(1, patch_error_count)
-                    warning_count += patch_warning_count
-                    error_count += patch_error_count
-                    if patch_warning_count:
-                        warning_mods.append(label)
-                    if patch_error_count:
-                        error_mods.append(label)
-                    if raw_install_log and not live_output.strip():
-                        self._append_live_status_text(f"\nHoloPatcher log:\n{raw_install_log}\n")
-                    if self._stop_patcher_requested:
-                        failures += 1
-                        self._append_status_text("  STOPPED")
-                        break
-                    if patch_aborted or patch_error_count > 0:
-                        failures += 1
-                        status_line = "  FAILED: install log reported errors"
-                    else:
-                        if self._organizer.profilePath() != build_profile:
-                            raise RuntimeError("Profile changed during patch build.")
-                        workspace.publish(output)
-                        if not mods.setActive(output.name, True):
-                            raise RuntimeError(f"Could not activate {output.name}")
-                        active.add(output.name)
-                        status_line = "  SUCCESS"
-                    self._append_status_text(status_line)
-                    if failures:
-                        break
-                except Exception as exc:
-                    status_line = f"ERROR: {exc}"
+                inputs = [root / name for name in reversed(order[:order.index(output.name)]) if name in active]
+                status, errors, warnings = self._run_patch_entry(
+                    entry, output, inputs, workspace, exe_path, temp_root, log_dir, build_profile,
+                )
+                warning_count += warnings
+                error_count += errors
+                if warnings:
+                    warning_mods.append(label)
+                if errors:
+                    error_mods.append(label)
+                if status != "SUCCESS":
                     failures += 1
-                    self._append_status_text(f"[{index}/{len(enabled_entries)}] {label}\n  ERROR: {exc}")
                     break
-                finally:
-                    self._current_patcher_process = None
-                    if temp_mod is not None:
-                        self._remove_tree_if_exists(temp_mod)
-                    metadata = json.loads(existing_output_marker(output).read_text(encoding="utf-8"))
-                    metadata["last_run"] = {
-                        "started_at": started,
-                        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        "result": status_line.strip(),
-                        "log": (raw_install_log or live_output or prepare_log).splitlines(),
-                    }
-                    write_output_marker(output, metadata)
-                    output_mod = mods.getMod(output.name)
-                    if output_mod is not None:
-                        self._organizer.modDataChanged(output_mod)
+                active.add(output.name)
 
             summary_lines = [f"Completed with {failures} failure(s).", ""]
             summary_lines.append(f"Total errors: {error_count}")
@@ -790,7 +785,10 @@ class PatcherController(QWidget):
             self._set_runner_busy(False)
             self._current_patcher_process = None
             if build_temp is not None:
-                build_temp.cleanup()
+                try:
+                    build_temp.cleanup()
+                except OSError as error:
+                    logger.warning("Could not clean build staging folder %s: %s", build_temp.name, error)
             refresh_mo2(self._organizer, self)
             self.mod_indicators.refresh()
             self.schedule_refresh()
