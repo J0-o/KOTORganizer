@@ -113,7 +113,6 @@ class KotorSyncTab(QWidget):
         self._download_queue: list[tuple[QTreeWidgetItem, dict]] = []
         self._download_batch: list[tuple[QTreeWidgetItem, dict]] = []
         self._download_process: QProcess | None = None
-        self._download_process_context: tuple[QTreeWidgetItem, dict, set[str]] | None = None
         self._deadlystream_version_thread: QThread | None = None
         self._deadlystream_version_worker: _DeadlyStreamVersionWorker | None = None
         self._deadlystream_version_context: tuple[QTreeWidgetItem, dict, str, str] | None = None
@@ -486,62 +485,12 @@ class KotorSyncTab(QWidget):
         selected_version: str,
     ):
         scraper = Path(__file__).resolve().parent / "DeadlyScraper.exe"
-        process = QProcess(self)
-        self._download_process = process
-        self._download_process_context = (
-            row,
-            mod,
-            {path.name for path in self._downloads_path().iterdir() if path.is_file()},
-        )
-        self._stop_download_btn.setEnabled(True)
-        process.finished.connect(
-            lambda _code, _status, row=row, mod=mod, process=process:
-            self._finish_deadlystream_download(row, mod, process)
-        )
         args = [url]
         if selected_version:
             args.extend(["--version", selected_version])
-        args.extend(["--download", str(self._downloads_path())])
         if archive_name and not self._is_tslrcm_expected_archive_name(archive_name):
             args.extend(["--file", ArchiveService.deadlystream_download_name(mod)])
-        process.start(str(scraper), args)
-
-
-    def _finish_deadlystream_download(self, row: QTreeWidgetItem, mod: dict, process: QProcess):
-        stdout = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
-        stderr = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
-        author = self._deadlystream_author_from_stdout(stdout)
-        if author:
-            mod["author"] = author
-        self._download_process = None
-        context = self._download_process_context
-        self._download_process_context = None
-        if self._download_cancel_requested:
-            self._download_cancel_requested = False
-            if context is not None:
-                cancel_row, cancel_mod, existing_names = context
-                self._cleanup_download_artifacts(existing_names)
-                self._mark_download_stopped(cancel_row, cancel_mod, "DeadlyScraper download stopped and cleaned up.")
-            self._download_btn.setEnabled(self._download_missing_available)
-            self._stop_download_btn.setEnabled(False)
-            return
-        existing_names = context[2] if context is not None else set()
-        downloaded_path = self._detect_new_download(existing_names)
-        if downloaded_path is not None:
-            self._mark_downloaded(row, mod, downloaded_path, "Downloaded with DeadlyScraper.", continue_queue=True)
-            return
-        self._append_download_detail(
-            "\n".join(
-                [
-                    "DeadlyScraper did not produce the expected archive.",
-                    stdout,
-                    stderr,
-                ]
-            ).strip()
-            ,
-            warning=True,
-        )
-        self._fail_download_and_continue(row, mod, "DeadlyScraper failed. Download this archive manually.")
+        self._launch_download_process(row, mod, scraper, [*args, "--download"], "DeadlyScraper")
 
 
     def _start_mega_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
@@ -549,54 +498,64 @@ class KotorSyncTab(QWidget):
         if not downloader.exists():
             self._append_download_detail("MegaDownloader.exe is missing; automatic download is unavailable.", warning=True)
             return False
-        process = QProcess(self)
-        self._download_process = process
-        self._download_process_context = (
-            row,
-            mod,
-            {path.name for path in self._downloads_path().iterdir() if path.is_file()},
-        )
-        self._stop_download_btn.setEnabled(True)
-        process.finished.connect(
-            lambda code, _status, row=row, mod=mod, process=process:
-            self._finish_mega_download(row, mod, process, code)
-        )
-        self._append_download_detail(f"Starting MEGA download to {self._downloads_path()}")
-        process.start(str(downloader), [url, str(self._downloads_path())])
+        self._launch_download_process(row, mod, downloader, [url], "MEGA")
         return True
 
 
-    def _finish_mega_download(self, row: QTreeWidgetItem, mod: dict, process: QProcess, exit_code: int):
-        stdout = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
-        stderr = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
-        self._download_process = None
-        context = self._download_process_context
-        self._download_process_context = None
-        if self._download_cancel_requested:
-            self._download_cancel_requested = False
-            if context is not None:
-                cancel_row, cancel_mod, existing_names = context
-                self._cleanup_download_artifacts(existing_names)
-                self._mark_download_stopped(cancel_row, cancel_mod, "MEGA download stopped and cleaned up.")
-            self._download_btn.setEnabled(self._download_missing_available)
-            self._stop_download_btn.setEnabled(False)
+    def _launch_download_process(self, row, mod, executable, args, provider):
+        downloads = self._downloads_path()
+        try:
+            staging = tempfile.TemporaryDirectory(dir=downloads, prefix=".kotorganizer-")
+        except OSError as error:
+            self._fail_download_and_continue(row, mod, f"{provider} download could not start: {error}")
             return
+        folder = Path(staging.name)
+        process = QProcess(self)
+        self._download_process = process
+        self._stop_download_btn.setEnabled(True)
 
-        existing_names = context[2] if context is not None else set()
-        downloaded_path = completed_mega_download(stdout, self._downloads_path())
-        if downloaded_path is None:
-            downloaded_path = self._detect_new_download(existing_names)
-        if exit_code == 0 and downloaded_path is not None:
-            self._mark_downloaded(row, mod, downloaded_path, "Downloaded with MegaDownloader.", continue_queue=True)
-            return
+        def finish(exit_code):
+            if self._download_process is not process:
+                return
+            self._download_process = None
+            try:
+                if self._download_cancel_requested:
+                    self._download_cancel_requested = False
+                    self._mark_download_stopped(row, mod, f"{provider} download stopped.")
+                    self._download_btn.setEnabled(self._download_missing_available)
+                    self._stop_download_btn.setEnabled(False)
+                    return
+                stdout = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
+                if provider == "DeadlyScraper":
+                    author = self._deadlystream_author_from_stdout(stdout.strip())
+                    if author:
+                        mod["author"] = author
+                candidate = completed_mega_download(stdout, folder) if provider == "MEGA" else None
+                if candidate is None:
+                    candidate = ArchiveService(folder).detect_new_download(set())
+                if exit_code or candidate is None:
+                    stderr = bytes(process.readAllStandardError()).decode("utf-8", errors="replace")
+                    raise OSError(stderr.strip() or stdout.strip() or "No completed archive.")
+                destination = downloads / candidate.name
+                suffix = 0
+                while True:
+                    try:
+                        candidate.rename(destination)
+                        break
+                    except FileExistsError:
+                        suffix += 1
+                        destination = downloads / f"{candidate.stem} ({suffix}){candidate.suffix}"
+                self._mark_downloaded(row, mod, destination, f"Downloaded with {provider}.", continue_queue=True)
+            except OSError as error:
+                self._append_download_detail(str(error), warning=True)
+                self._fail_download_and_continue(row, mod, f"{provider} failed. Download this archive manually.")
+            finally:
+                staging.cleanup()
+                process.deleteLater()
 
-        details = ["MegaDownloader failed."]
-        if stdout:
-            details.append(stdout)
-        if stderr:
-            details.append(stderr)
-        self._append_download_detail("\n".join(details), warning=True)
-        self._fail_download_and_continue(row, mod, "MegaDownloader failed. Download this archive manually.")
+        process.finished.connect(lambda code, _status: finish(code))
+        process.errorOccurred.connect(lambda error: finish(-1) if error == QProcess.ProcessError.FailedToStart else None)
+        process.start(str(executable), [*args, str(folder)])
 
 
     def _start_nexus_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
@@ -733,9 +692,6 @@ class KotorSyncTab(QWidget):
     def _detect_nexus_download(self, expected_path: Path, existing_names: set[str]) -> Path | None:
         return self._archive_service().detect_browser_download(expected_path, existing_names)
 
-    def _detect_new_download(self, existing_names: set[str]) -> Path | None:
-        return self._archive_service().detect_new_download(existing_names)
-
     def _has_new_download_artifact(self, existing_names: set[str]) -> bool:
         try:
             return any(path.is_file() and path.name not in existing_names for path in self._downloads_path().iterdir())
@@ -785,33 +741,12 @@ class KotorSyncTab(QWidget):
             self._details.appendPlainText("\nStopping after the DeadlyStream version lookup...")
             return
         if self._nexus_waiting is not None:
-            row, mod, _expected_path, _deadline, existing_names = self._nexus_waiting
+            row, mod, *_ = self._nexus_waiting
             self._nexus_waiting = None
             self._nexus_download_id = None
-            self._cleanup_download_artifacts(existing_names)
-            self._mark_download_stopped(row, mod, "MO2/Nexus download stopped and cleaned up.")
+            self._mark_download_stopped(row, mod, "Stopped waiting for the MO2/Nexus download.")
         self._download_btn.setEnabled(self._download_missing_available)
         self._stop_download_btn.setEnabled(False)
-
-    def _cleanup_download_artifacts(self, existing_names: set[str]):
-        try:
-            candidates = [path for path in self._downloads_path().iterdir() if path.is_file()]
-        except Exception:
-            return
-        for path in candidates:
-            if path.name in existing_names:
-                continue
-            try:
-                path.unlink()
-            except Exception:
-                continue
-            meta_path = path.with_name(f"{path.name}.meta")
-            if meta_path.exists():
-                try:
-                    meta_path.unlink()
-                except Exception:
-                    pass
-
 
     def _mark_downloaded(
         self,
