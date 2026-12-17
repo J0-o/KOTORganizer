@@ -123,6 +123,9 @@ class KotorSyncTab(QWidget):
         self._game = game
         self._download_queue: list[tuple[QTreeWidgetItem, dict]] = []
         self._download_batch: list[tuple[QTreeWidgetItem, dict]] = []
+        self._next_download_timer = QTimer(self)
+        self._next_download_timer.setSingleShot(True)
+        self._next_download_timer.timeout.connect(self._process_next_download)
         self._download_process: QProcess | None = None
         self._deadlystream_version_thread: QThread | None = None
         self._deadlystream_version_worker: _DeadlyStreamVersionWorker | None = None
@@ -217,13 +220,7 @@ class KotorSyncTab(QWidget):
 
 
     def _refresh_fetch_validate(self):
-        if (
-            self._fetch_thread is not None
-            or self._validation_thread is not None
-            or self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-        ):
+        if self._download_start_blocked():
             return
         self._set_download_missing_available(False)
         self.refresh()
@@ -323,13 +320,15 @@ class KotorSyncTab(QWidget):
         self._update_details()
 
 
+    def _download_start_blocked(self) -> bool:
+        return bool(self._download_batch) or any(worker is not None for worker in (
+            self._deadlystream_version_thread, self._download_process, self._nexus_waiting,
+            self._download_validation_thread, self._validation_thread, self._fetch_thread,
+        )) or self._sync_busy
+
+
     def _download_missing_archives(self):
-        if (
-            self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-            or self._validation_thread is not None
-        ):
+        if self._download_start_blocked():
             return
         self._download_queue = []
         self._download_batch = []
@@ -370,7 +369,7 @@ class KotorSyncTab(QWidget):
 
         row, mod = self._download_queue.pop(0)
         if self._row_is_sync_skipped(row):
-            QTimer.singleShot(0, self._process_next_download)
+            self._next_download_timer.start(0)
             return
         mod_name = ArchiveService.kbuild_mod_name(mod)
         archive_name = self._expected_archive_name(mod)
@@ -380,7 +379,7 @@ class KotorSyncTab(QWidget):
                 self._mark_downloaded(row, mod, existing_archive_path, "Archive already exists in downloads.", continue_queue=True)
                 return
             if row.text(0) in {"Hash OK", "Empty OK"}:
-                QTimer.singleShot(0, self._process_next_download)
+                self._next_download_timer.start(0)
                 return
         url = str(mod.get("url") or "").strip()
         host = urlparse(url).netloc.lower()
@@ -397,7 +396,10 @@ class KotorSyncTab(QWidget):
                 ]
             )
         )
+        batch = self._download_batch
         QApplication.processEvents()
+        if self._download_batch is not batch:
+            return
 
         if not url:
             self._fail_download_and_continue(row, mod, "No URL in KBuild. Download this archive manually.")
@@ -413,7 +415,7 @@ class KotorSyncTab(QWidget):
 
     def _fail_download_and_continue(self, row: QTreeWidgetItem, mod: dict, result: str):
         self._mark_download_failed(row, mod, result)
-        QTimer.singleShot(0, self._process_next_download)
+        self._next_download_timer.start(0)
 
 
     def _finish_download_queue(self):
@@ -680,6 +682,7 @@ class KotorSyncTab(QWidget):
 
 
     def _stop_downloads(self):
+        self._next_download_timer.stop()
         self._download_queue = []
         self._download_batch = []
         self._download_validation_continue_pending = False
@@ -754,7 +757,7 @@ class KotorSyncTab(QWidget):
         if self._download_validation_thread is not None:
             _log_warning("Download validation skipped: another downloaded archive is already being validated.")
             if continue_queue:
-                QTimer.singleShot(0, self._process_next_download)
+                self._next_download_timer.start(0)
             return
         thread = QThread(self)
         worker = _DownloadedValidationWorker(self._downloads_path(), self._cache_path(), mod, archive_path)
@@ -836,7 +839,7 @@ class KotorSyncTab(QWidget):
         if not continue_pending and self._download_process is None and self._nexus_waiting is None:
             self._stop_download_btn.setEnabled(False)
         if continue_pending:
-            QTimer.singleShot(self._DOWNLOAD_QUEUE_DELAY_MS, self._process_next_download)
+            self._next_download_timer.start(self._DOWNLOAD_QUEUE_DELAY_MS)
 
 
     def _mark_download_pending(self, row: QTreeWidgetItem, mod: dict, result: str):
@@ -1038,22 +1041,10 @@ class KotorSyncTab(QWidget):
         hash_action = menu.addAction("Hash Check")
         explorer_action = menu.addAction("Open in Explorer")
 
-        if (
-            self._validation_thread is not None
-            or self._sync_busy
-            or self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-        ):
+        if self._download_start_blocked():
             skip_action.setEnabled(False)
-        if (
-            self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-        ):
             download_action.setEnabled(False)
         if self._validation_thread is not None:
-            download_action.setEnabled(False)
             hash_action.setEnabled(False)
         if self._row_is_sync_skipped(row):
             download_action.setEnabled(False)
@@ -1080,12 +1071,7 @@ class KotorSyncTab(QWidget):
 
 
     def _download_selected_row(self, row: QTreeWidgetItem, mod: dict):
-        if (
-            self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-            or self._validation_thread is not None
-        ):
+        if self._download_start_blocked():
             return
         if self._row_is_sync_skipped(row):
             return
