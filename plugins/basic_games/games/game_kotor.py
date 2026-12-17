@@ -19,13 +19,12 @@ if _shared_dir_str not in sys.path:
 import mobase
 
 from basic_games.basic_game import BasicGame
-from import_probe import KOTOR2_IMPORT_PROBE
 from shared_game import KotorGameMixin, KotorModDataCheckerBase
 
 logger = logging.getLogger("mobase")
 logger.info(
     f"[KOTOR] Plugin loaded from {_plugin_file} "
-    f"(path setup: plugin={_plugin_dir_added}, shared={_shared_dir_added}; import probe={KOTOR2_IMPORT_PROBE})."
+    f"(path setup: plugin={_plugin_dir_added}, shared={_shared_dir_added})."
 )
 
 
