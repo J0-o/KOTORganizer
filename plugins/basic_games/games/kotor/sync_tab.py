@@ -679,11 +679,6 @@ class KotorSyncTab(QWidget):
         QTimer.singleShot(2000, lambda: self._poll_nexus_download(transfer))
 
 
-    @staticmethod
-    def _is_incomplete_download_name(name: str) -> bool:
-        return ArchiveService.is_incomplete_download_name(name)
-
-
     def _stop_downloads(self):
         self._download_queue = []
         self._download_batch = []
