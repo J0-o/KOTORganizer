@@ -50,7 +50,7 @@ The prefix `[PATCHED]` is reserved across the MO2 instance. At the start of a pa
 
 The sync tab is designed to help download, validate, and install mod builds that follow the instructions from the KOTOR Mod Builds site.
 
-Refresh fetches the newest KBuild for the active game. To use an older or custom build, click Load Custom KBuild and choose a local .kbuild file. Sync shows the active filename and checks the selected build for missing files. Download Missing downloads those files in sequence.
+Refresh fetches the newest KBuild for the active game. To use an older or custom build, click Load at the bottom of the Sync tab and choose a local .kbuild file. Sync shows the active filename and checks the selected build for missing files. Download Missing downloads those files in sequence.
 
 Nexus Mods downloads require logging in with a Nexus account inside MO2. Deadly Stream mods can be downloaded automatically when supported. Mods from other sources open in an Edge browser window, where the user only needs to click the download button. The browser window closes automatically after the download completes.
 
