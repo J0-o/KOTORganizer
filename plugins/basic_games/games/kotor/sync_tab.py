@@ -406,7 +406,8 @@ class KotorSyncTab(QWidget):
             return
         if "deadlystream.com" in host and self._start_deadlystream_download(row, mod, url, archive_name):
             return
-        if "nexusmods.com" in host and self._start_nexus_download(row, mod, url):
+        if "nexusmods.com" in host:
+            self._start_nexus_download(row, mod, url)
             return
         if is_mega_url(url) and self._start_mega_download(row, mod, url):
             return
@@ -570,15 +571,14 @@ class KotorSyncTab(QWidget):
         process.start(str(executable), [*args, str(folder)])
 
 
-    def _start_nexus_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
+    def _start_nexus_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> None:
         if self._nexus_auto_download_available is False:
             self._fail_download_and_continue(row, mod, "MO2/Nexus automatic download is unavailable. Download this archive manually.")
-            return True
+            return
         if self._start_nxm_download(row, mod, url):
-            return True
+            return
         self._nexus_auto_download_available = False
         self._fail_download_and_continue(row, mod, "MO2/Nexus automatic download could not start. Download this archive manually.")
-        return True
 
 
     def _start_nxm_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
