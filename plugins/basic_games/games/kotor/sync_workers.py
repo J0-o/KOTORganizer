@@ -32,7 +32,7 @@ def _kbuild_version_text_from_name(name: str) -> str:
 
 class _FetchWorker(QObject):
     finished = pyqtSignal(object, str)
-    failed = pyqtSignal(str)
+    failed = pyqtSignal(str, bool)
 
 
     def __init__(self, cache_path: Path, build_key: str, repo: str, timeout: int, custom_path: Path | None = None):
@@ -74,7 +74,7 @@ class _FetchWorker(QObject):
                 self._write_file(self._cache_path, json.dumps(build, indent=2).encode("utf-8"))
             self.finished.emit(self._cache_path, warning)
         except Exception as error:
-            self.failed.emit(str(error))
+            self.failed.emit(str(error), self._custom_path is not None)
 
 
     @staticmethod

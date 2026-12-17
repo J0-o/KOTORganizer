@@ -910,14 +910,14 @@ class KotorSyncTab(QWidget):
         self.refresh()
         if warning:
             _log_warning(warning)
-            QMessageBox.warning(self, "KBuild refresh", warning)
         self._validate_archives()
 
 
-    def _fail_manifest_load(self, message: str):
+    def _fail_manifest_load(self, message: str, custom_file: bool):
         _log_warning(f"Failed to load KBuild: {message}")
-        self._summary_label.setText("KBuild load failed")
-        QMessageBox.warning(self, "Could not load KBuild", message)
+        self._summary_label.setText("KBuild load failed" if custom_file else "KBuild fetch failed")
+        if custom_file:
+            QMessageBox.warning(self, "Could not load KBuild", message)
 
 
     def _clear_fetch_worker(self):
