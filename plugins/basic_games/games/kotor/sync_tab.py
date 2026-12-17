@@ -278,7 +278,7 @@ class KotorSyncTab(QWidget):
                     str(priority if priority is not None else ""),
                     mod_name,
                     enabled_label,
-                    self._display_archive_name(mod) if isinstance(mod, dict) else "",
+                    ArchiveService.expected_archive_name(mod) if isinstance(mod, dict) else "",
                     str(mod.get("version") or "").strip() if isinstance(mod, dict) else "",
                     str(mod.get("release_date") or "").strip() if isinstance(mod, dict) else "",
                     self._source_label(mod_url),
@@ -340,7 +340,7 @@ class KotorSyncTab(QWidget):
                 continue
             if self._row_is_sync_skipped(row):
                 continue
-            archive_name = self._expected_archive_name(mod)
+            archive_name = ArchiveService.expected_archive_name(mod)
             url = str(mod.get("url") or "").strip()
             if not self._row_needs_missing_download(row):
                 continue
@@ -372,7 +372,7 @@ class KotorSyncTab(QWidget):
             self._next_download_timer.start(0)
             return
         mod_name = ArchiveService.kbuild_mod_name(mod)
-        archive_name = self._expected_archive_name(mod)
+        archive_name = ArchiveService.expected_archive_name(mod)
         if archive_name:
             existing_archive_path = self._row_archive_path(row)
             if existing_archive_path is not None:
@@ -738,7 +738,7 @@ class KotorSyncTab(QWidget):
             row,
             "Hashing",
             ArchiveService.kbuild_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             archive_path,
             "",
@@ -791,7 +791,7 @@ class KotorSyncTab(QWidget):
         validation_result = str(validation.get("bucket") or "skipped")
         if validation_result == "ok":
             self._capture_downloaded_archive_metadata(mod, archive_path)
-            row.setText(4, self._display_archive_name(mod))
+            row.setText(4, ArchiveService.expected_archive_name(mod))
             self._write_archive_meta(mod, archive_path)
         details = str(row.data(0, Qt.ItemDataRole.UserRole) or "")
         if details:
@@ -820,7 +820,7 @@ class KotorSyncTab(QWidget):
             row,
             "Hash Fail",
             ArchiveService.kbuild_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             archive_path,
             "",
@@ -847,7 +847,7 @@ class KotorSyncTab(QWidget):
             row,
             "Pending",
             ArchiveService.kbuild_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
             "",
@@ -860,7 +860,7 @@ class KotorSyncTab(QWidget):
             row,
             "Failed",
             ArchiveService.kbuild_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
             "",
@@ -872,7 +872,7 @@ class KotorSyncTab(QWidget):
             row,
             "Stopped",
             ArchiveService.kbuild_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
             "",
@@ -1030,7 +1030,7 @@ class KotorSyncTab(QWidget):
         if not isinstance(mod, dict):
             return
 
-        archive_name = self._display_archive_name(mod)
+        archive_name = ArchiveService.expected_archive_name(mod)
         archive_path = self._row_archive_path(row)
         url = str(mod.get("url") or "").strip()
 
@@ -1427,7 +1427,7 @@ class KotorSyncTab(QWidget):
         mod = row.data(0, Qt.ItemDataRole.UserRole + 1)
         if not isinstance(mod, dict):
             return False
-        return bool(self._expected_archive_name(mod) or str(mod.get("url") or "").strip())
+        return bool(ArchiveService.expected_archive_name(mod) or str(mod.get("url") or "").strip())
 
 
     def _run_texture_auto_fix_after_sync(self):
@@ -1509,7 +1509,7 @@ class KotorSyncTab(QWidget):
                 row,
                 "Skip",
                 ArchiveService.kbuild_mod_name(mod),
-                self._expected_archive_name(mod),
+                ArchiveService.expected_archive_name(mod),
                 str(mod.get("archive_xxh3") or "").strip().lower(),
                 None,
                 "",
@@ -1534,7 +1534,7 @@ class KotorSyncTab(QWidget):
             [
                 f"Mod: {ArchiveService.kbuild_mod_name(mod)}",
                 f"Sync: {'Skipped' if skipped else 'Included'}",
-                f"Archive name: {self._display_archive_name(mod) or '(none)'}",
+                f"Archive name: {ArchiveService.expected_archive_name(mod) or '(none)'}",
                 f"Cache file: {self._cache_path()}",
             ]
         )
@@ -1857,12 +1857,6 @@ class KotorSyncTab(QWidget):
         with meta_path.open("w", encoding="utf-8") as handle:
             parser.write(handle)
 
-    def _expected_archive_name(self, mod: dict) -> str:
-        return self._archive_service().expected_archive_name(mod)
-
-    def _display_archive_name(self, mod: dict) -> str:
-        return self._archive_service().display_archive_name(mod)
-
     def _capture_downloaded_archive_metadata(self, mod: dict, archive_path: Path):
         changed = False
         if not str(mod.get("archive_name") or "").strip():
@@ -1898,7 +1892,7 @@ class KotorSyncTab(QWidget):
                 continue
             if target_priority and str(item.get("priority") or "").strip() != target_priority:
                 continue
-            item["archive_name"] = self._expected_archive_name(mod)
+            item["archive_name"] = ArchiveService.expected_archive_name(mod)
             item["archive_xxh3"] = str(mod.get("archive_xxh3") or "").strip()
             if str(mod.get("author") or "").strip():
                 item["author"] = str(mod.get("author") or "").strip()
@@ -1953,7 +1947,7 @@ class KotorSyncTab(QWidget):
                 "mod_name": ArchiveService.kbuild_mod_name(mod),
                 "priority": str(mod.get("priority") or "").strip(),
                 "url": str(mod.get("url") or "").strip(),
-                "archive_name": self._expected_archive_name(mod),
+                "archive_name": ArchiveService.expected_archive_name(mod),
             }
             for key in keys:
                 skipped_mods[key] = entry
@@ -2003,7 +1997,7 @@ class KotorSyncTab(QWidget):
         url = str(mod.get("url") or "").strip().casefold()
         if url:
             keys.add(f"{mod_name}|url:{url}")
-        archive_name = self._expected_archive_name(mod).casefold()
+        archive_name = ArchiveService.expected_archive_name(mod).casefold()
         if archive_name:
             keys.add(f"{mod_name}|archive:{archive_name}")
         legacy_key = self._sync_skip_legacy_key(mod)

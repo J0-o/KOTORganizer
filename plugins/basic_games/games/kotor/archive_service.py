@@ -37,7 +37,7 @@ class ArchiveService:
 
     def validate_mod(self, mod: dict, hash_cache: dict[Path, str] | None = None) -> dict:
         mod_name = self.kbuild_mod_name(mod)
-        archive_name = self.display_archive_name(mod)
+        archive_name = self.expected_archive_name(mod)
         expected_hash = str(mod.get("archive_xxh3") or "").strip().lower()
         if not archive_name:
             return self._result(
@@ -88,7 +88,7 @@ class ArchiveService:
         allow_content_hash: bool = False,
     ) -> dict:
         mod_name = self.kbuild_mod_name(mod)
-        archive_name = self.display_archive_name(mod)
+        archive_name = self.expected_archive_name(mod)
         expected_hash = str(mod.get("archive_xxh3") or "").strip().lower()
         if hash_cache is not None:
             if archive_path not in hash_cache:
@@ -358,9 +358,6 @@ class ArchiveService:
             ):
                 return source_name
         return archive_name
-
-    def display_archive_name(self, mod: dict) -> str:
-        return self.expected_archive_name(mod)
 
     @staticmethod
     def archive_name_matches(archive_path: Path, archive_name: str) -> bool:
