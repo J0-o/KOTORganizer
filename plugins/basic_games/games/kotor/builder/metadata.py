@@ -2,7 +2,7 @@ import configparser
 import html
 from pathlib import Path
 
-from .full_build_parser import canonical_url
+from .full_build_parser import unique_urls
 
 
 DownloadMetaEntry = tuple[str, Path, dict[str, str]]
@@ -192,16 +192,3 @@ def write_download_meta(downloads_path: Path, archive_name: str, fields: dict[st
         return meta_path
     except Exception:
         return None
-
-
-
-def unique_urls(urls) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for url in urls:
-        canonical = canonical_url(url)
-        if not canonical or canonical in seen:
-            continue
-        seen.add(canonical)
-        ordered.append(canonical)
-    return ordered

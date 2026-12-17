@@ -66,7 +66,7 @@ def parse_markdown(markdown_text: str, base_url: str = "") -> list[BuildModEntry
 
     entries: list[BuildModEntry] = []
     for mod_name in mod_order:
-        links = _unique_urls(links_by_mod.get(mod_name, []))
+        links = unique_urls(links_by_mod.get(mod_name, []))
         if not links:
             continue
         base_name = title_by_mod.get(mod_name, "") or mod_name
@@ -104,7 +104,7 @@ def canonical_url(url: str) -> str:
 
 
 
-def _unique_urls(urls) -> list[str]:
+def unique_urls(urls) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
     for url in urls:
