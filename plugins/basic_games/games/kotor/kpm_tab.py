@@ -79,7 +79,8 @@ class KpmTab(QWidget):
         self.timer.timeout.connect(self.refresh)
         organizer.onProfileChanged(self.schedule)
         mods = organizer.modList()
-        for signal in (mods.onModStateChanged, mods.onModInstalled, mods.onModRemoved, mods.onModMoved):
+        mods.onModStateChanged(lambda _changes: self.schedule())
+        for signal in (mods.onModInstalled, mods.onModRemoved, mods.onModMoved):
             signal(self.schedule)
         self.update_button()
         self.selection_timer = QTimer(self)

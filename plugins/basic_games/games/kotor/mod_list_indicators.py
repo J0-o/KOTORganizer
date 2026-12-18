@@ -22,7 +22,7 @@ class ModListIndicators(QObject):
         mods.onModInstalled(self.refresh)
         mods.onModRemoved(self.refresh)
         mods.onModMoved(self.refresh)
-        mods.onModStateChanged(self.refresh)
+        mods.onModStateChanged(lambda _changes: self.refresh())
         organizer.onProfileChanged(self.refresh)
 
     def refresh(self, *_):

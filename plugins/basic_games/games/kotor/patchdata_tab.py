@@ -53,7 +53,7 @@ class PatchDataTab(QWidget):
         mods.onModInstalled(lambda *_: self.schedule())
         mods.onModMoved(lambda *_: self.schedule())
         mods.onModRemoved(lambda *_: self.schedule())
-        mods.onModStateChanged(lambda *_: self.schedule())
+        mods.onModStateChanged(lambda _changes: self.schedule())
 
     def clean_up(self):
         buttons = QMessageBox.StandardButton
