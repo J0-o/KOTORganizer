@@ -27,7 +27,6 @@ from ui_theme import refresh_mo2
 
 logger = logging.getLogger("mobase")
 PATCHER_MOD_BASE_NAME = "[ PATCHER FILES ]"
-PATCHER_CATEGORY_NAME = "[ PATCHER ]"
 
 from mod_list_delegates import _ModListContainsFileDelegate, _ModListScrollbarMarkerOverlay
 from patcher_dialogs import _PatcherRunnerDialog
@@ -139,24 +138,7 @@ class PatcherController(QWidget):
             mod_name: bool(mod_list.state(mod_name) & mobase.ModState.ACTIVE)
             for mod_name in order
         }
-        entries = collect_patch_entries(mods_root, order, active_state, require_single=require_single)
-        if self._game.gameShortName().lower() == "kotor2":
-            self._ensure_patcher_category(entries)
-        return entries
-
-
-    def _ensure_patcher_category(self, entries: list[_PatcherEntry]) -> None:
-        mod_list = self._organizer.modList()
-        for mod_name in sorted({entry.mod_name for entry in entries}):
-            try:
-                mod = mod_list.getMod(mod_name)
-                if mod is None:
-                    continue
-                categories = {str(category) for category in mod.categories()}
-                if PATCHER_CATEGORY_NAME not in categories:
-                    mod.addCategory(PATCHER_CATEGORY_NAME)
-            except Exception as exc:
-                logger.warning(f"[KOTOR] Failed to assign patcher category to {mod_name}: {exc}")
+        return collect_patch_entries(mods_root, order, active_state, require_single=require_single)
 
 
     @staticmethod
