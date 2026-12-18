@@ -108,7 +108,7 @@ class SyncProgressDialog(QDialog):
         self.content.insertWidget(0, self.left_panel, 2)
         self.progress = QProgressBar()
         controls.addWidget(self.progress, 1)
-        portal = QPushButton("Open KOTOR Community Portal")
+        portal = QPushButton("KOTOR Community Portal")
         portal.setAutoDefault(False)
         portal.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://kotor.neocities.org/")))
         controls.addWidget(portal)
