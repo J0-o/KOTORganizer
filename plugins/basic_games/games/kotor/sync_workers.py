@@ -54,19 +54,22 @@ class _FetchWorker(QObject):
                 build["_source_url"] = selected.resolve().as_uri()
                 build.pop("_fetched_at", None)
             else:
+                downloaded = None
                 try:
-                    name, data, url, build = self._download_latest()
+                    name, data, url = self._download_latest()
+                    downloaded = self._cache_path.parent / name
+                    self._write_file(downloaded, data)
                 except Exception as error:
-                    try:
-                        selected, build = self._local_fallback()
-                    except RuntimeError as fallback_error:
-                        raise RuntimeError(f"{error}\n{fallback_error}") from error
+                    downloaded = None
+                    warning = f"Could not fetch the latest KBuild. {error}"
+                try:
+                    selected, build = self._latest_local()
+                except RuntimeError as error:
+                    raise RuntimeError(f"{warning} {error}".strip()) from error
+                if warning:
                     active_name = build.get("_selected_kson_name") if selected == self._cache_path else selected.name
-                    warning = f"Could not fetch the latest KBuild. Using {active_name or selected.name}. {error}"
-                else:
-                    selected = self._cache_path.parent / name
-                    self._write_file(selected, data)
-                    build.pop("_custom_kbuild_path", None)
+                    warning += f" Using {active_name or selected.name}."
+                if selected == downloaded:
                     build["_source_url"] = url
                     build["_fetched_at"] = datetime.now(timezone.utc).isoformat()
             if selected != self._cache_path:
@@ -115,17 +118,17 @@ class _FetchWorker(QObject):
                 name = Path(latest).name
                 build = load_kbuild_bytes(data, name)
                 self._check_build(build)
-                return name, data, url, build
+                return name, data, url
             except Exception as error:
                 errors.append(f"{branch}: {error}")
         raise RuntimeError("\n".join(errors))
 
 
-    def _local_fallback(self):
+    def _latest_local(self):
         candidates = sorted((p for p in self._cache_path.parent.glob("*.kbuild")
                              if self._is_game_kbuild_path(p.name)),
                             key=lambda p: self._kbuild_sort_key(p.name), reverse=True)
-        for path in [self._cache_path, *candidates]:
+        for path in [*candidates, self._cache_path]:
             try:
                 build = load_active_build(path) if path == self._cache_path else load_kbuild(path)
                 self._check_build(build)
