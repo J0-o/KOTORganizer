@@ -1,0 +1,8 @@
+plugins/basic_games/games/kotor/_resources/tslrcm2022-manifest.tsv
+plugins/basic_games/games/kotor/import_probe.py
+plugins/basic_games/games/kotor/kson_io.py
+plugins/basic_games/games/kotor/moddatachecker.py
+plugins/basic_games/games/kotor/patcher_constants.py
+plugins/basic_games/games/kotor/patcher_delegates.py
+plugins/basic_games/games/kotor/patcher_tab.py
+plugins/basic_games/games/kotor/tslrcm-lzma.ps1

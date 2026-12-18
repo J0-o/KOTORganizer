@@ -1,11 +1,12 @@
 import json
 import logging
 import re
-import shutil
 import tempfile
 import zipfile
 from pathlib import Path
 from urllib.request import Request, urlopen
+
+from release_update import install_payload
 
 from PyQt6.QtCore import QObject, QThread, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QFont, QPixmap
@@ -97,11 +98,7 @@ class _UpdateWorker(QObject):
             self._download(archive_path)
             extract_root = temp_root / "extract"
             self._extract_safely(archive_path, extract_root)
-            payload_root = self._find_payload_root(extract_root)
-            for folder_name in ("plugins", "stylesheets"):
-                source = payload_root / folder_name
-                if source.exists():
-                    shutil.copytree(source, self._mo2_root / folder_name, dirs_exist_ok=True)
+            install_payload(extract_root, self._mo2_root)
 
     def _download(self, destination: Path):
         received = 0
@@ -130,18 +127,6 @@ class _UpdateWorker(QObject):
                 if destination != resolved_root and resolved_root not in destination.parents:
                     raise RuntimeError(f"Unsafe path in release archive: {member.filename}")
             archive.extractall(extract_root)
-
-    @staticmethod
-    def _find_payload_root(extract_root: Path) -> Path:
-        marker = Path("plugins/basic_games/games/game_kotor.py")
-        direct = extract_root / marker
-        if direct.is_file():
-            return extract_root
-        matches = list(extract_root.glob(f"*/{marker.as_posix()}"))
-        if len(matches) != 1:
-            raise RuntimeError("The release ZIP does not contain the expected KOTORganizer plugin layout.")
-        return matches[0].parents[3]
-
 
 class KotorInfoTab(QWidget):
     _COMMUNITY_PORTAL = (
