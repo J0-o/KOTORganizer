@@ -1,6 +1,7 @@
 ﻿"""KBuild instructions for reconstructing the members of a repacked TSLPatcher ZIP."""
 import base64
 import difflib
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -71,7 +72,10 @@ def package_recipe(package, archive_files, by_hash):
             member = {"path": path, "xxh3": xxh3_bytes(data)}
             matches = by_hash.get(member["xxh3"], [])
             if path.casefold() == MANIFEST:
-                member["payload_base64"] = base64.b64encode(data).decode("ascii")
+                text = data.decode("utf-8")
+                fields = json.loads(text.lstrip("\ufeff"))
+                # Preserve original whitespace for hand-formatted manifests.
+                member["metadata"] = fields if json.dumps(fields, indent=2) == text else text
             elif matches:
                 member["source"] = matches[0]["path"]
             elif path.casefold() == "changes.ini":
@@ -106,7 +110,11 @@ def rebuild_package(destination, sources, members):
                 if name.casefold() in seen:
                     raise ValueError(f"Duplicate package member: {name}")
                 seen.add(name.casefold())
-                if "payload_base64" in member and name.casefold() == MANIFEST:
+                if name.casefold() == MANIFEST and "metadata" in member:
+                    metadata = member["metadata"]
+                    text = metadata if isinstance(metadata, str) else json.dumps(metadata, indent=2)
+                    data = text.encode("utf-8")
+                elif name.casefold() == MANIFEST and "payload_base64" in member:
                     data = base64.b64decode(member["payload_base64"], validate=True)
                 else:
                     data = (sources / relative_name(member["source"])).read_bytes()

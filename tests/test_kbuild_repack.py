@@ -1,4 +1,6 @@
 ﻿"""Round-trip checks for repacked KBuild mods and portable MO2 metadata."""
+import base64
+import json
 import sys
 import tempfile
 import unittest
@@ -12,6 +14,24 @@ from kbuild_patchdata import package_recipe, rebuild_package
 
 
 class KBuildRepackTests(unittest.TestCase):
+    def test_package_manifest_fields_and_legacy_payload(self):
+        fields = {"recipe_id": "a" * 64, "title": "Example", "choice": "Option", "short_choice": "Opt"}
+        data = json.dumps(fields, indent=2).encode("utf-8")
+        name = "kotorganizer-package.json"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "example.patchdata"
+            with ZipFile(package, "w") as archive:
+                archive.writestr(name, data)
+            member, = package_recipe(package, [], {})["members"]
+            expected = {"path": name, "xxh3": xxh3_bytes(data)}
+            self.assertEqual(member, {**expected, "metadata": fields})
+            legacy = {**expected, "payload_base64": base64.b64encode(data).decode("ascii")}
+            for instruction in (member, legacy):
+                rebuild_package(package, root, [instruction])
+                with ZipFile(package) as archive:
+                    self.assertEqual(archive.read(name), data)
+
     def test_package_round_trip(self):
         source = b"[Settings]\r\n; caf\xe9\r\n[InstallList]\r\nFile0=loose.tga\r\n[GFFList]\r\nFile0=a.utc"
         original = source.replace(b"[InstallList]\r\nFile0=loose.tga\r\n", b"")
