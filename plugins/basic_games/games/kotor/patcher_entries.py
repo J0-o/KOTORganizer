@@ -141,22 +141,3 @@ def collect_patch_entries(
             metadata=package.metadata,
         ))
     return entries
-
-
-def write_patch_order_entries(path: Path, entries: list[PatchEntry]) -> None:
-    payload = {"patches": []}
-    for entry in entries:
-        payload["patches"].append({
-            "enabled": True,
-            "priority": entry.priority,
-            "mod_name": entry.mod_name,
-            "patch_name": entry.patch_name,
-            "description": entry.description,
-            "ini_short_path": entry.ini_short_path,
-            "destination": entry.destination,
-            "install_paths": entry.install_paths,
-            "files": entry.files,
-            "required": entry.required,
-        })
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

@@ -1295,7 +1295,6 @@ class KotorBuilderWindow(QWidget):
             self._game.gameShortName(),
             output_path,
             valid_mods,
-            Path(self._organizer.profilePath()) / "tslpatch_order.json",
             Path(QApplication.instance().property("dataPath") or Path(self._organizer.modsPath()).parent) / "categories.dat",
         )
         worker.moveToThread(thread)

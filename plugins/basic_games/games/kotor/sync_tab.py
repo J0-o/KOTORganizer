@@ -275,7 +275,6 @@ class KotorSyncTab(QWidget):
         build_name = str(kbuild.get("game") or self._build_key())
         source_url = str(kbuild.get("_source_url") or "")
         fetched_at = str(kbuild.get("_fetched_at") or "")
-        patch_order_count = self._patch_order_count(kbuild.get("tslpatch_order"))
         for mod in mods:
             mod_name = ArchiveService.kbuild_mod_name(mod)
             if not mod_name:
@@ -320,7 +319,6 @@ class KotorSyncTab(QWidget):
                         f"Fetched: {fetched_at or '(unknown)'}",
                         f"KBuild version: {version_text}",
                         f"Source URL: {source_url or '(unknown)'}",
-                        f"TSLPatch order entries: {patch_order_count}",
                         f"Cache file: {self._cache_path()}",
                     ]
                 ),
@@ -1290,7 +1288,7 @@ class KotorSyncTab(QWidget):
             _log_warning("Patcher is unavailable after sync.")
             self._sync_busy = False
             self._update_sync_button_state()
-            self._refresh_related_tabs()
+            self._refresh_texture_tab()
             return
 
         self._summary_label.setText("Running patcher")
@@ -1313,7 +1311,7 @@ class KotorSyncTab(QWidget):
             self._progress_window.finish(f"Post-sync step failed: {exc}")
         self._sync_busy = False
         self._update_sync_button_state()
-        self._refresh_related_tabs()
+        self._refresh_texture_tab()
 
     def _update_sync_button_state(self):
         self._sync_btn.setText("Sync Progress" if self._sync_busy else "Sync")
@@ -1358,12 +1356,10 @@ class KotorSyncTab(QWidget):
         self._details.appendPlainText("Texture autofix finished.")
 
 
-    def _refresh_related_tabs(self):
-        for attr_name in ("_patcher_controller", "_texture_tab"):
-            tab = getattr(self._game, attr_name, None)
-            refresh = getattr(tab, "refresh", None)
-            if callable(refresh):
-                refresh()
+    def _refresh_texture_tab(self):
+        tab = getattr(self._game, "_texture_tab", None)
+        if tab is not None:
+            tab.refresh()
 
     def _set_validation_row(
         self,
@@ -1920,17 +1916,3 @@ class KotorSyncTab(QWidget):
         if "github.com" in host:
             return "GitHub"
         return host or "(none)"
-
-
-
-    @staticmethod
-    def _patch_order_count(value) -> int:
-        if isinstance(value, dict):
-            for key in ("mods", "order", "entries"):
-                inner = value.get(key)
-                if isinstance(inner, list):
-                    return len(inner)
-            return len(value)
-        if isinstance(value, list):
-            return len(value)
-        return 0

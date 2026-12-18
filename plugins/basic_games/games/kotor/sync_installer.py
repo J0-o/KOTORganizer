@@ -10,7 +10,6 @@ from kbuild_io import load_kbuild
 from file_utils import remove_tree
 from kbuild_metadata import category_catalog, restore_metadata
 from kbuild_patchdata import restore_package
-from patcher_entries import collect_patch_entries, write_patch_order_entries
 
 
 @dataclass
@@ -53,8 +52,8 @@ def install_kbuild(
     if cancelled and cancelled():
         raise RuntimeError("Sync stopped.")
 
-    profile_files = {path: path.read_bytes() if path.exists() else None
-                     for path in (profile_path / "modlist.txt", profile_path / "tslpatch_order.json")}
+    modlist = profile_path / "modlist.txt"
+    original_modlist = modlist.read_bytes() if modlist.exists() else None
     preserved_mods = []
     with tempfile.TemporaryDirectory(dir=mods_path.parent, prefix="kotorganizer_sync_stage_") as stage:
         staged = Path(stage)
@@ -91,18 +90,15 @@ def install_kbuild(
                 folder.rename(target)
                 published.append(target)
             _write_modlist(profile_path, [mod for mod in reversed(mods) if mod.get("mod_name")], preserved_mods)
-            _delete_patch_order(profile_path, warnings)
-            _write_patch_order(profile_path, mods_path, mods, preserved_mods, warnings)
         except Exception:
             for target in reversed(published):
                 target.rename(staged / target.name)
             for folder in backup.iterdir():
                 folder.rename(mods_path / folder.name)
-            for path, original in profile_files.items():
-                if original is None:
-                    path.unlink(missing_ok=True)
-                elif not path.exists() or path.read_bytes() != original:
-                    path.write_bytes(original)
+            if original_modlist is None:
+                modlist.unlink(missing_ok=True)
+            elif not modlist.exists() or modlist.read_bytes() != original_modlist:
+                modlist.write_bytes(original_modlist)
             _cleanup_old_mods(backup, warnings)
             raise
         _cleanup_old_mods(backup, warnings)
@@ -110,38 +106,6 @@ def install_kbuild(
     for mod, archive_path, mod_name in installed_archives:
         _mark_archive_meta_installed(mod, archive_path, mod_name)
     return SyncInstallResult(mod_count=total, warnings=warnings, pending_categories=pending_categories)
-
-
-def _delete_patch_order(profile_path: Path, warnings: list[str]) -> None:
-    patch_order_path = profile_path / "tslpatch_order.json"
-    if not patch_order_path.exists():
-        return
-    try:
-        patch_order_path.unlink()
-    except Exception as exc:
-        warnings.append(f"failed to delete tslpatch_order.json: {exc}")
-
-
-def _write_patch_order(
-    profile_path: Path,
-    mods_path: Path,
-    mods: list[dict],
-    preserved_mods: list[str],
-    warnings: list[str],
-) -> None:
-    try:
-        ordered_mods = [mod for mod in reversed(mods) if str(mod.get("mod_name") or "").strip()]
-        profile_order = [*sorted(preserved_mods, key=str.casefold), *[str(mod.get("mod_name") or "").strip() for mod in ordered_mods]]
-        active_state = {mod_name: True for mod_name in preserved_mods}
-        active_state.update({
-            str(mod.get("mod_name") or "").strip(): bool(mod.get("enabled", True))
-            for mod in mods
-            if str(mod.get("mod_name") or "").strip()
-        })
-        entries = collect_patch_entries(mods_path, profile_order, active_state)
-        write_patch_order_entries(profile_path / "tslpatch_order.json", entries)
-    except Exception as exc:
-        warnings.append(f"failed to write tslpatch_order.json: {exc}")
 
 
 def _truthy(value) -> bool:

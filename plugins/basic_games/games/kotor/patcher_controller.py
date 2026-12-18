@@ -13,10 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QWidget
 from patcher_entries import PatchEntry as _PatcherEntry
-from patcher_entries import collect_patch_entries, write_patch_order_entries
+from patcher_entries import collect_patch_entries
 from patcher_entries import existing_output_marker, is_output_marker, output_name, write_output_marker
 from file_utils import remove_tree
 from patch_workspace import PatchWorkspace
@@ -53,17 +53,8 @@ class PatcherController(QWidget):
         if mod_list_view is not None and mod_list_view.model() is not None:
             mod_list_view.model().modelReset.connect(self.mod_indicators.refresh)
         self.mod_indicators.refresh()
-        self._refresh_timer = QTimer(self)
-        self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.timeout.connect(self._refresh_now)
-
-        organizer.onProfileChanged(lambda a, b: self.schedule_refresh())
-        organizer.modList().onModInstalled(lambda mod: self.schedule_refresh())
-        organizer.modList().onModMoved(lambda *_: self.schedule_refresh())
-        organizer.modList().onModRemoved(lambda mod: self.schedule_refresh())
         organizer.modList().onModStateChanged(self._source_states_changed)
 
-        self.schedule_refresh(immediate=True)
 
 
     def _profile_mod_order(self) -> list[str]:
@@ -412,7 +403,6 @@ class PatcherController(QWidget):
 
 
     def _source_states_changed(self, changes):
-        self.schedule_refresh()
         disabled = {name for name, state in changes.items()
                     if not state & mobase.ModState.ACTIVE and not name.startswith("[PATCHED] ")}
         if not disabled:
@@ -753,17 +743,6 @@ class PatcherController(QWidget):
                     logger.warning("Could not clean build staging folder %s: %s", build_temp.name, error)
             refresh_mo2(self._organizer, self)
             self.mod_indicators.refresh()
-            self.schedule_refresh()
-
-
-    def schedule_refresh(self, immediate: bool = False):
-        if self._building:
-            return
-        self._refresh_timer.start(0 if immediate else 250)
-
-
-    def refresh(self):
-        self.schedule_refresh(immediate=True)
 
 
     def run_after_sync(self, progress_window):
@@ -789,10 +768,3 @@ class PatcherController(QWidget):
             runner.setParent(parent, flags)
             runner.resize(size)
             runner._run_patcher_btn.show()
-
-
-    def _refresh_now(self):
-        if self._building:
-            return
-        entries = sorted(self._collect_patch_entries(), key=lambda entry: entry.priority)
-        write_patch_order_entries(Path(self._organizer.profilePath()) / "tslpatch_order.json", entries)

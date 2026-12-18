@@ -1,6 +1,5 @@
 import base64
 import difflib
-import json
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,7 +66,6 @@ def build_instruction_set(
     game_name: str,
     output_path: Path,
     mods: list[BuildInputMod],
-    tslpatch_order_path: Path | None = None,
     progress=None,
     categories_path: Path | None = None,
 ) -> BuildResult:
@@ -79,7 +77,6 @@ def build_instruction_set(
         "format": "kotor-builder-instructions",
         "format_version": 2,
         "game": game_name,
-        "tslpatch_order": _read_tslpatch_order(tslpatch_order_path),
         "mods": [],
     }
 
@@ -120,7 +117,6 @@ def build_initial_instruction_set(
         "format": "kotor-builder-instructions",
         "format_version": 1,
         "game": game_name,
-        "tslpatch_order": {},
         "mods": [],
     }
     ordered_mods = sorted(mods, key=lambda item: item.priority)
@@ -242,16 +238,6 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
         "actions": actions,
         **({"patchdata": package} if package is not None else {}),
     }
-
-
-
-def _read_tslpatch_order(path: Path | None) -> dict | list:
-    if path is None:
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
 
 
 

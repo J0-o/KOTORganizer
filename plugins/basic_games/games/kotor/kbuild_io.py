@@ -113,6 +113,7 @@ def _decode_json(data: bytes, source_name: str) -> dict:
     payload = json.loads(data.decode("utf-8"))
     if not isinstance(payload, dict):
         raise RuntimeError(f"{source_name} does not contain a JSON object")
+    payload.pop("tslpatch_order", None)  # Ignore the retired field in older builds.
     return payload
 
 
