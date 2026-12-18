@@ -12,7 +12,7 @@ logger = logging.getLogger("mobase")
 
 
 
-class Kotor2SaveGame(BasicGameSaveGame):
+class KotorSaveGame(BasicGameSaveGame):
 
     def __init__(self, filepath):
         super().__init__(filepath)
@@ -109,7 +109,7 @@ class Kotor2SaveGame(BasicGameSaveGame):
 
 
 
-def parse_kotor2_save_metadata(save_path: Path, save: mobase.ISaveGame):
+def parse_kotor_save_metadata(save_path: Path, save: mobase.ISaveGame):
     files = [f.name for f in save_path.glob("*")]
     return {
         "Files": ", ".join(files[:5]) + ("..." if len(files) > 5 else ""),

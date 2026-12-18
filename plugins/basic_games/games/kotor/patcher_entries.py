@@ -1,9 +1,17 @@
-import configparser
+from configparser import Error as IniError
+from zipfile import BadZipFile
+
+import hashlib
+import json
 import logging
+import os
+import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from tslpatcher_parser import TslPatcherOperation, parse_tslpatcher_ini
+from tslpatcher_parser import parse_tslpatcher_ini
+from vogga_packer.repacker import RecipeMetadata, expand_package, read_package_metadata
 
 
 logger = logging.getLogger("mobase")
@@ -12,7 +20,6 @@ logger = logging.getLogger("mobase")
 
 @dataclass
 class PatchEntry:
-    enabled: bool
     priority: int
     mod_name: str
     patch_name: str
@@ -22,165 +29,115 @@ class PatchEntry:
     install_paths: str
     files: str
     required: str
-    operations: tuple[TslPatcherOperation, ...]
+    package: Path
+    metadata: RecipeMetadata | None = None
 
 
+@dataclass
+class Package:
+    path: Path
+    metadata: RecipeMetadata | None = None
 
-def read_ini_with_fallbacks(parser: configparser.ConfigParser, ini_path: Path) -> None:
-    last_error: Exception | None = None
-    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
-        try:
-            parser.read(ini_path, encoding=encoding)
-            return
-        except UnicodeError as exc:
-            last_error = exc
-    if last_error:
-        raise last_error
+    @property
+    def key(self) -> str:
+        identifier = self.metadata.recipe_id if self.metadata else self.path.name
+        return f"{self.path.parent.name}/{identifier}"
+
+    @property
+    def option_name(self):
+        if not self.metadata:
+            return ""
+        return self.metadata.choice or self.metadata.short_choice
 
 
+LEGACY_OUTPUT_MARKER = ".kotorganizer-output.json"
 
-def find_patch_dir(mod_path: Path) -> Path | None:
-    for name in ("tslpatchdata", "TSLPatcherData", "patchdata"):
-        candidate = mod_path / name
-        if candidate.exists() and candidate.is_dir():
-            return candidate
-    return None
 
+def is_output_marker(name):
+    return name == LEGACY_OUTPUT_MARKER or bool(
+        re.fullmatch(r"\.kotorganizer-output-[0-9a-f]{32}\.json\.mohidden", name)
+    )
+
+
+def _marker_path(output):
+    key = hashlib.sha256(output.name.casefold().encode("utf-8")).hexdigest()[:32]
+    return output / f".kotorganizer-output-{key}.json.mohidden"
+
+
+def existing_output_marker(output):
+    marker = _marker_path(output)
+    return marker if marker.is_file() else output / LEGACY_OUTPUT_MARKER
+
+
+def write_output_marker(output, metadata):
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output, delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(metadata, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+        temp.replace(_marker_path(output))
+        (output / LEGACY_OUTPUT_MARKER).unlink(missing_ok=True)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def output_name(source, package_name):
+    # Preserve normal repacker filenames and bound the total length for older packages.
+    stem, suffix = os.path.splitext(package_name)
+    label = source[:24].rstrip()
+    if len(source) > 24 or len(stem) > 36:
+        identity = f"{source.casefold()}/{package_name.casefold()}".encode("utf-8")
+        label += "~" + hashlib.sha256(identity).hexdigest()[:6]
+    return f"[PATCHED] {label} - {stem[:36]}{suffix}"
+
+
+def discover_packages(mods_root, profile_order, active_state, *, require_single=False):
+    packages = []
+    for name in profile_order:
+        if not active_state.get(name) or name.casefold().startswith("[patched]"):
+            continue
+        paths = sorted(p for p in (mods_root / name).glob("*.patchdata") if p.is_file())
+        if require_single and len(paths) > 1:
+            raise ValueError(f"{name} contains multiple .patchdata files. Install each option as a separate mod.")
+        for path in paths:
+            packages.append(Package(path, read_package_metadata(path)))
+    return packages
 
 
 def collect_patch_entries(
     mods_root: Path,
     profile_order: list[str],
-    enabled_state: dict[tuple[str, str], bool],
     active_state: dict[str, bool],
+    *, require_single=False,
 ) -> list[PatchEntry]:
     if not mods_root.exists():
         return []
 
     order_index = {name: index for index, name in enumerate(profile_order)}
-    patch_mods = [
-        mod_path
-        for mod_path in mods_root.iterdir()
-        if mod_path.is_dir() and find_patch_dir(mod_path) is not None
-    ]
-    patch_mods.sort(key=lambda path: order_index.get(path.name, -1), reverse=True)
-
-    entries: list[PatchEntry] = []
-    for mod_path in patch_mods:
-        patch_dir = find_patch_dir(mod_path)
-        if patch_dir is None:
+    packages = discover_packages(mods_root, profile_order, active_state, require_single=require_single)
+    entries = []
+    for package in packages:
+        path = package.path
+        source = path.parent.name
+        try:
+            parsed = parse_tslpatcher_ini(expand_package(path) / "changes.ini")
+        except (OSError, ValueError, BadZipFile, IniError, RuntimeError) as exc:
+            if require_single:
+                raise ValueError(f"Cannot read patch package {path}: {exc}") from exc
+            logger.warning("Cannot read patch package %s: %s", path, exc)
             continue
-
-        namespaces_ini = patch_dir / "namespaces.ini"
-        if namespaces_ini.exists():
-            entries.extend(
-                _collect_namespaced_entries(mod_path, patch_dir, namespaces_ini, order_index, enabled_state, active_state)
-            )
-        else:
-            default_entry = _collect_default_entry(mod_path, patch_dir, order_index, enabled_state, active_state)
-            if default_entry is not None:
-                entries.append(default_entry)
+        entries.append(PatchEntry(
+            priority=order_index.get(output_name(source, path.name), order_index[source]),
+            mod_name=source,
+            patch_name=path.name,
+            description=parsed.description,
+            ini_short_path="changes.ini",
+            destination="; ".join(parsed.destinations),
+            install_paths="; ".join(parsed.install_paths),
+            files="; ".join(parsed.files),
+            required="; ".join(parsed.required),
+            package=path,
+            metadata=package.metadata,
+        ))
     return entries
-
-
-
-def _collect_namespaced_entries(
-    mod_path: Path,
-    patch_dir: Path,
-    namespaces_ini: Path,
-    order_index: dict[str, int],
-    enabled_state: dict[tuple[str, str], bool],
-    active_state: dict[str, bool],
-) -> list[PatchEntry]:
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.optionxform = str
-    try:
-        read_ini_with_fallbacks(parser, namespaces_ini)
-    except Exception as exc:
-        logger.warning(f"[KOTOR2] Failed to read namespaces.ini for {mod_path.name}: {exc}")
-        return []
-
-    if not parser.has_section("Namespaces"):
-        return []
-
-    entries: list[PatchEntry] = []
-    namespace_names = [
-        value.strip()
-        for key, value in parser.items("Namespaces")
-        if key.lower().startswith("namespace") and value.strip()
-    ]
-    for ns_name in namespace_names:
-        if not parser.has_section(ns_name):
-            continue
-
-        ini_name = parser.get(ns_name, "IniName", fallback="").strip()
-        data_path = parser.get(ns_name, "DataPath", fallback="").strip()
-        description = parser.get(ns_name, "Description", fallback="").strip()
-        final_path = patch_dir / data_path if data_path else patch_dir
-        ini_path = _find_ini_path(patch_dir, final_path, ini_name)
-        if ini_path is None:
-            continue
-
-        parsed = parse_tslpatcher_ini(ini_path)
-        entries.append(
-            PatchEntry(
-                enabled=enabled_state.get((mod_path.name, ns_name), active_state.get(mod_path.name, False)),
-                priority=order_index.get(mod_path.name, -1),
-                mod_name=mod_path.name,
-                patch_name=ns_name,
-                description=description or parsed.description,
-                ini_short_path=str(ini_path.relative_to(patch_dir).as_posix()),
-                destination="; ".join(parsed.destinations),
-                install_paths="; ".join(parsed.install_paths),
-                files="; ".join(parsed.files),
-                required="; ".join(parsed.required),
-                operations=parsed.operations,
-            )
-        )
-    return entries
-
-
-
-def _collect_default_entry(
-    mod_path: Path,
-    patch_dir: Path,
-    order_index: dict[str, int],
-    enabled_state: dict[tuple[str, str], bool],
-    active_state: dict[str, bool],
-) -> PatchEntry | None:
-    ini_path = patch_dir / "changes.ini"
-    if not ini_path.exists():
-        return None
-    parsed = parse_tslpatcher_ini(ini_path)
-    return PatchEntry(
-        enabled=enabled_state.get((mod_path.name, "Default"), active_state.get(mod_path.name, False)),
-        priority=order_index.get(mod_path.name, -1),
-        mod_name=mod_path.name,
-        patch_name="Default",
-        description=parsed.description,
-        ini_short_path="changes.ini",
-        destination="; ".join(parsed.destinations),
-        install_paths="; ".join(parsed.install_paths),
-        files="; ".join(parsed.files),
-        required="; ".join(parsed.required),
-        operations=parsed.operations,
-    )
-
-
-
-def _find_ini_path(patch_dir: Path, final_path: Path, ini_name: str) -> Path | None:
-    ini_candidates: list[Path] = []
-    if ini_name:
-        ini_candidates.extend(
-            [
-                final_path / ini_name,
-                patch_dir / ini_name,
-            ]
-        )
-    ini_candidates.extend(
-        [
-            final_path / "changes.ini",
-            patch_dir / "changes.ini",
-        ]
-    )
-    return next((candidate for candidate in ini_candidates if candidate.exists()), None)

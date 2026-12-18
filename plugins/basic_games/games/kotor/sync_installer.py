@@ -1,112 +1,111 @@
 import base64
 import configparser
-import json
-import os
 import shutil
-import stat
 import tempfile
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from archive_service import ArchiveService
-from kson_io import load_kson
-from patcher_entries import PatchEntry, collect_patch_entries
+from kbuild_io import load_kbuild
+from file_utils import remove_tree
+from kbuild_metadata import category_catalog, restore_metadata
+from kbuild_patchdata import restore_package
 
 
 @dataclass
 class SyncInstallResult:
     mod_count: int
     warnings: list[str]
+    pending_categories: dict[str, list[str]] = field(default_factory=dict)
 
 
-def install_kson_build(
-    kson_path: Path,
+def install_kbuild(
+    kbuild_path: Path,
     downloads_path: Path,
     mods_path: Path,
     profile_path: Path,
     progress=None,
     cancelled=None,
+    categories_path=None,
+    mods_cleared=None,
 ) -> SyncInstallResult:
-    payload = load_kson(kson_path)
+    payload = load_kbuild(kbuild_path)
+    if not isinstance(payload.get("mods"), list):
+        raise ValueError("Build is missing its mod list.")
     mods = sorted(
-        [mod for mod in payload.get("mods", []) if not _truthy(mod.get("_sync_skip", False))],
+        [mod for mod in payload["mods"] if not _truthy(mod.get("_sync_skip", False))],
         key=lambda item: int(item.get("priority", 0) or 0),
     )
     warnings: list[str] = []
-    _delete_patch_order(profile_path, warnings)
-    preserved_mods, old_mods_path = _move_existing_mods(mods_path, warnings)
+    catalog = category_catalog(categories_path or mods_path.parent / "categories.dat") if any(
+        "mo2_metadata" in mod for mod in mods) else {}
+    pending_categories = {}
+    installed_archives = []
     total = len(mods)
-    for index, mod in enumerate(mods, start=1):
-        if cancelled and cancelled():
-            raise RuntimeError("Sync stopped.")
-        mod_name = str(mod.get("mod_name") or "").strip()
-        if not mod_name:
-            continue
-        if progress:
-            progress(index, total, mod_name, "Preparing mod folder")
-        _install_mod(mod, downloads_path, mods_path, warnings, progress, index, total)
-        if cancelled and cancelled():
-            raise RuntimeError("Sync stopped.")
+    mods_path.mkdir(parents=True, exist_ok=True)
+    incoming = set()
+    for mod in mods:
+        name = str(mod.get("mod_name") or "").strip()
+        if not name or Path(name).name != name or name in {".", ".."} or name.casefold() in incoming:
+            raise ValueError(f"Invalid or duplicate mod folder: {name}")
+        incoming.add(name.casefold())
+    if cancelled and cancelled():
+        raise RuntimeError("Sync stopped.")
 
+    modlist = profile_path / "modlist.txt"
+    original_modlist = modlist.read_bytes() if modlist.exists() else None
+    preserved_mods = []
+    with tempfile.TemporaryDirectory(dir=mods_path.parent, prefix="kotorganizer_sync_stage_") as stage:
+        staged = Path(stage)
+        backup_root = mods_path.parent / "_kotorganizer_sync_old_mods"
+        backup_root.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(dir=backup_root))
+        published = []
+        try:
+            for folder in sorted(mods_path.iterdir()):
+                if not folder.is_dir():
+                    continue
+                name = folder.name.casefold()
+                if name.startswith(("[nodelete]", "[no delete]")) and name not in incoming:
+                    preserved_mods.append(folder.name)
+                else:
+                    folder.rename(backup / folder.name)
+            if mods_cleared:
+                mods_cleared()
+            for index, mod in enumerate(mods, start=1):
+                if cancelled and cancelled():
+                    raise RuntimeError("Sync stopped.")
+                mod_name = str(mod.get("mod_name") or "").strip()
+                if progress:
+                    progress(index, total, mod_name, "Preparing mod folder")
+                pending, archive_path = _install_mod(mod, downloads_path, staged, warnings, progress, index, total, catalog)
+                if archive_path:
+                    installed_archives.append((mod, archive_path, mod_name))
+                if pending:
+                    pending_categories[mod_name] = pending
+            if cancelled and cancelled():
+                raise RuntimeError("Sync stopped.")
+            for folder in staged.iterdir():
+                target = mods_path / folder.name
+                folder.rename(target)
+                published.append(target)
+            _write_modlist(profile_path, [mod for mod in reversed(mods) if mod.get("mod_name")], preserved_mods)
+        except Exception:
+            for target in reversed(published):
+                target.rename(staged / target.name)
+            for folder in backup.iterdir():
+                folder.rename(mods_path / folder.name)
+            if original_modlist is None:
+                modlist.unlink(missing_ok=True)
+            elif not modlist.exists() or modlist.read_bytes() != original_modlist:
+                modlist.write_bytes(original_modlist)
+            _cleanup_old_mods(backup, warnings)
+            raise
+        _cleanup_old_mods(backup, warnings)
 
-
-    _write_modlist(
-        profile_path,
-        [mod for mod in reversed(mods) if str(mod.get("mod_name") or "").strip()],
-        preserved_mods,
-    )
-    _write_patch_order(profile_path, mods_path, mods, preserved_mods, payload.get("tslpatch_order"), warnings)
-    _cleanup_old_mods(old_mods_path, warnings)
-    return SyncInstallResult(mod_count=total, warnings=warnings)
-
-
-def _delete_patch_order(profile_path: Path, warnings: list[str]) -> None:
-    patch_order_path = profile_path / "tslpatch_order.json"
-    if not patch_order_path.exists():
-        return
-    try:
-        patch_order_path.unlink()
-    except Exception as exc:
-        warnings.append(f"failed to delete tslpatch_order.json: {exc}")
-
-
-def _write_patch_order(
-    profile_path: Path,
-    mods_path: Path,
-    mods: list[dict],
-    preserved_mods: list[str],
-    patch_order: object,
-    warnings: list[str],
-) -> None:
-    try:
-        ordered_mods = [mod for mod in reversed(mods) if str(mod.get("mod_name") or "").strip()]
-        profile_order = [*sorted(preserved_mods, key=str.casefold), *[str(mod.get("mod_name") or "").strip() for mod in ordered_mods]]
-        active_state = {mod_name: True for mod_name in preserved_mods}
-        active_state.update({
-            str(mod.get("mod_name") or "").strip(): bool(mod.get("enabled", True))
-            for mod in mods
-            if str(mod.get("mod_name") or "").strip()
-        })
-        entries = collect_patch_entries(mods_path, profile_order, _patch_order_enabled_state(patch_order), active_state)
-        _write_patch_order_entries(profile_path / "tslpatch_order.json", entries)
-    except Exception as exc:
-        warnings.append(f"failed to write tslpatch_order.json: {exc}")
-
-
-def _patch_order_enabled_state(patch_order: object) -> dict[tuple[str, str], bool]:
-    rows = patch_order.get("patches", []) if isinstance(patch_order, dict) else patch_order
-    if not isinstance(rows, list):
-        return {}
-    enabled_state: dict[tuple[str, str], bool] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        mod_name = str(row.get("mod_name") or "").strip()
-        patch_name = str(row.get("patch_name") or "").strip()
-        if mod_name and patch_name:
-            enabled_state[(mod_name, patch_name)] = _truthy(row.get("enabled", False))
-    return enabled_state
+    for mod, archive_path, mod_name in installed_archives:
+        _mark_archive_meta_installed(mod, archive_path, mod_name)
+    return SyncInstallResult(mod_count=total, warnings=warnings, pending_categories=pending_categories)
 
 
 def _truthy(value) -> bool:
@@ -117,51 +116,11 @@ def _truthy(value) -> bool:
     return bool(value)
 
 
-def _write_patch_order_entries(path: Path, entries: list[PatchEntry]) -> None:
-    payload = {"patches": []}
-    for entry in entries:
-        payload["patches"].append({
-            "enabled": entry.enabled,
-            "priority": entry.priority,
-            "mod_name": entry.mod_name,
-            "patch_name": entry.patch_name,
-            "description": entry.description,
-            "ini_short_path": entry.ini_short_path,
-            "destination": entry.destination,
-            "install_paths": entry.install_paths,
-            "files": entry.files,
-            "required": entry.required,
-        })
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
-def _move_existing_mods(mods_path: Path, warnings: list[str]) -> tuple[list[str], Path | None]:
-    if not mods_path.exists():
-        return [], None
-    preserved: list[str] = []
-    old_mods_root = mods_path.parent / "_kotorganizer_sync_old_mods"
-    _cleanup_old_mods(old_mods_root, warnings)
-    old_mods_path = old_mods_root / datetime.now().strftime("%Y%m%d_%H%M%S")
-    moved_any = False
-    for mod_path in sorted(path for path in mods_path.iterdir() if path.is_dir()):
-        if mod_path.name.casefold().startswith(("[nodelete]", "[no delete]")):
-            preserved.append(mod_path.name)
-            continue
-        try:
-            old_mods_path.mkdir(parents=True, exist_ok=True)
-            mod_path.rename(_unique_mod_path(old_mods_path, mod_path.name))
-            moved_any = True
-        except Exception as exc:
-            warnings.append(f"{mod_path.name}: failed to move existing mod folder aside: {exc}")
-    return preserved, old_mods_path if moved_any else None
-
-
 def _cleanup_old_mods(old_mods_path: Path | None, warnings: list[str]) -> None:
     if old_mods_path is None or not old_mods_path.exists():
         return
     try:
-        _remove_tree(old_mods_path)
+        remove_tree(old_mods_path)
         parent = old_mods_path.parent
         if parent.exists() and not any(parent.iterdir()):
             parent.rmdir()
@@ -169,66 +128,53 @@ def _cleanup_old_mods(old_mods_path: Path | None, warnings: list[str]) -> None:
         warnings.append(f"old mods cleanup failed for {old_mods_path}: {exc}")
 
 
-def _remove_tree(path: Path) -> None:
-
-    def _retry_writeable(function, failed_path, exc_info):
-        try:
-            os.chmod(failed_path, stat.S_IWRITE)
-            function(failed_path)
-        except Exception:
-            raise exc_info[1]
-
-    shutil.rmtree(path, onerror=_retry_writeable)
-
-
-def _unique_mod_path(mods_path: Path, name: str) -> Path:
-    candidate = mods_path / name
-    suffix = 2
-    while candidate.exists():
-        candidate = mods_path / f"{name} ({suffix})"
-        suffix += 1
-    return candidate
-
-
-def _install_mod(mod: dict, downloads_path: Path, mods_path: Path, warnings: list[str], progress, index: int, total: int):
+def _install_mod(mod: dict, downloads_path: Path, mods_path: Path, warnings: list[str], progress, index: int, total: int,
+                 catalog):
     mod_name = str(mod.get("mod_name") or "").strip()
     archive_service = ArchiveService(downloads_path)
     archive_name = archive_service.expected_archive_name(mod)
     selected_archive_name = archive_name
     mod_path = mods_path / mod_name
-    if mod_path.exists():
-        old_mods_path = mods_path.parent / "_kotorganizer_sync_old_mods" / f"reinstall_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        old_mods_path.mkdir(parents=True, exist_ok=True)
-        try:
-            mod_path.rename(_unique_mod_path(old_mods_path, mod_name))
-            _cleanup_old_mods(old_mods_path, warnings)
-        except Exception as exc:
-            warnings.append(f"{mod_name}: failed to move existing mod folder aside: {exc}")
-            return
-    mod_path.mkdir(parents=True, exist_ok=True)
+    mod_path.mkdir(parents=True)
 
     if not selected_archive_name:
-        return
+        if "patchdata" in mod:
+            raise ValueError(f"{mod_name}: a .patchdata recipe requires a source archive")
+        if "mo2_metadata" in mod:
+            return restore_metadata(mod["mo2_metadata"], mod_path, catalog), None
+        return [], None
 
     archive_path = archive_service.resolve_archive_path_for_mod(mod)
     if archive_path is None:
+        if "mo2_metadata" in mod or "patchdata" in mod:
+            raise FileNotFoundError(f"{mod_name}: archive not found: {selected_archive_name}")
         warnings.append(f"{mod_name}: archive not found: {selected_archive_name}")
-        return
+        return [], None
 
     with tempfile.TemporaryDirectory(prefix="kotorganizer_sync_") as temp_dir:
         extract_path = Path(temp_dir)
         if progress:
             progress(index, total, mod_name, f"Extracting {archive_path.name}")
         if not _extract_archive(archive_path, extract_path):
+            if "mo2_metadata" in mod or "patchdata" in mod:
+                raise ValueError(f"{mod_name}: failed to extract archive: {archive_path.name}")
             warnings.append(f"{mod_name}: failed to extract archive: {archive_path.name}")
-            return
+            return [], None
         if progress:
-            progress(index, total, mod_name, "Applying KSON actions")
+            progress(index, total, mod_name, "Applying KBuild actions")
         _apply_actions(mod, extract_path, mod_path, warnings)
+        if "patchdata" in mod:
+            if any(p.suffix.casefold() == ".patchdata" and p.is_file() for p in mod_path.iterdir()):
+                raise ValueError(f"{mod_name}: loose-file actions also install a root .patchdata")
+            restore_package(mod_path, extract_path, mod["patchdata"])
         if progress:
             progress(index, total, mod_name, "Writing MO2 metadata")
-        _write_mod_meta(mod, mod_path, archive_path)
-        _mark_archive_meta_installed(mod, archive_path, mod_name)
+        pending = []
+        if "mo2_metadata" in mod:
+            pending = restore_metadata(mod["mo2_metadata"], mod_path, catalog)
+        else:
+            _write_mod_meta(mod, mod_path, archive_path)
+        return pending, archive_path
 
 
 def _apply_actions(mod: dict, extract_path: Path, mod_path: Path, warnings: list[str]):

@@ -1,6 +1,5 @@
 import base64
 import difflib
-import json
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +7,9 @@ from pathlib import Path
 from archive_service import ArchiveService
 from hash_utils import file_hash as _file_hash
 from hash_utils import file_hashes as _file_hashes
-from kson_io import write_kson
+from kbuild_io import write_kbuild
+from kbuild_metadata import category_catalog, export_metadata
+from kbuild_patchdata import package_recipe
 
 
 TEXT_EXTENSIONS = {".ini", ".cfg", ".txt"}
@@ -65,37 +66,44 @@ def build_instruction_set(
     game_name: str,
     output_path: Path,
     mods: list[BuildInputMod],
-    tslpatch_order_path: Path | None = None,
     progress=None,
+    categories_path: Path | None = None,
 ) -> BuildResult:
     warnings: list[str] = []
     skipped: list[str] = []
-    ordered_mods = sorted(mods, key=lambda item: item.priority)
+    ordered_mods = sorted((mod for mod in mods if not mod.mod_name.casefold().startswith("[patched]")),
+                          key=lambda item: item.priority)
     payload = {
         "format": "kotor-builder-instructions",
-        "format_version": 1,
+        "format_version": 2,
         "game": game_name,
-        "tslpatch_order": _read_tslpatch_order(tslpatch_order_path),
         "mods": [],
     }
 
     total = len(ordered_mods)
+    catalogs = {}
     if progress and ordered_mods:
         progress(0, total, "Archive reader", "Using MO2's archive service")
 
     for index, mod in enumerate(ordered_mods, start=1):
+        if sum(p.is_file() and p.suffix.casefold() == ".patchdata" for p in mod.mod_path.iterdir()) > 1:
+            raise ValueError(f"{mod.mod_name} contains multiple .patchdata files. Install each option as a separate mod.")
         if progress:
             progress(index, total, mod.mod_name, "Reading archive and installed files")
         try:
-            payload["mods"].append(_build_mod_payload(mod, warnings, progress, index, total))
+            item = _build_mod_payload(mod, warnings, progress, index, total)
+            if (mod.mod_path / "meta.ini").is_file():
+                registry = categories_path or mod.mod_path.parent.parent / "categories.dat"
+                if registry not in catalogs:
+                    catalogs[registry] = category_catalog(registry)
+                item["mo2_metadata"] = export_metadata(mod.mod_path, catalogs[registry])
+            payload["mods"].append(item)
         except ArchiveExtractionError:
             raise
         except Exception as exc:
             skipped.append(f"{mod.mod_name}: {exc}")
 
-    if progress:
-        progress(total, total, "Writing output", str(output_path))
-    output_path = write_kson(output_path, payload)
+    output_path = _write_build(output_path, payload, warnings, progress)
     return BuildResult(output_path=output_path, mod_count=len(payload["mods"]), skipped=skipped, warnings=warnings)
 
 
@@ -103,12 +111,12 @@ def build_initial_instruction_set(
     game_name: str,
     output_path: Path,
     mods: list[InitialBuildMod],
+    progress=None,
 ) -> BuildResult:
     payload = {
         "format": "kotor-builder-instructions",
         "format_version": 1,
         "game": game_name,
-        "tslpatch_order": {},
         "mods": [],
     }
     ordered_mods = sorted(mods, key=lambda item: item.priority)
@@ -127,12 +135,25 @@ def build_initial_instruction_set(
                 "repository": mod.repository,
                 "mod_id": mod.mod_id,
                 "file_id": mod.file_id,
-                "archive_files": [],
                 "actions": [],
             }
         )
-    output_path = write_kson(output_path, payload)
-    return BuildResult(output_path=output_path, mod_count=len(payload["mods"]), skipped=[], warnings=[])
+    warnings = []
+    output_path = _write_build(output_path, payload, warnings, progress)
+    return BuildResult(output_path=output_path, mod_count=len(payload["mods"]), skipped=[], warnings=warnings)
+
+
+def _write_build(path, payload, warnings, progress):
+    images = {}
+    try:
+        from .screenshots import collect_screenshots
+        images = collect_screenshots(payload["mods"], warnings, progress)
+    except (ImportError, OSError) as exc:
+        warnings.append(f"Screenshot collection unavailable: {exc}")
+    if progress:
+        total = len(payload["mods"])
+        progress(total, total, "Writing output", str(path))
+    return write_kbuild(path, payload, images)
 
 
 
@@ -149,17 +170,22 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
     if progress:
         progress(current, total, mod.mod_name, "Hashing installed mod folder")
     installed_files = _installed_files(mod.mod_path, progress, current, total, mod.mod_name)
-    used_archive_paths: set[str] = set()
     actions = []
+    package = None
     if progress:
         progress(current, total, mod.mod_name, f"Comparing {len(installed_files)} installed files to {len(archive_files)} archive files")
     for installed in installed_files:
         installed_name = Path(installed["path"]).name.casefold()
         same_hash = archive_by_hash.get(installed["xxh3"], [])
+        if installed_name.endswith(".patchdata") and "/" not in installed["path"]:
+            if same_hash:
+                source = same_hash[0]["path"]
+                package = {"filename": installed["path"], "source": source, "xxh3": installed["xxh3"]}
+            else:
+                package = package_recipe(mod.mod_path / installed["path"], archive_files, archive_by_hash)
+            continue
         same_name = archive_by_name.get(installed_name, [])
         source = same_hash[0] if same_hash else (same_name[0] if same_name else None)
-        if source:
-            used_archive_paths.add(source["path"])
 
         if source and source["xxh3"] == installed["xxh3"]:
             action = "rename" if Path(source["path"]).name.casefold() != Path(installed["path"]).name.casefold() else "move"
@@ -194,16 +220,6 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
                 }
             )
 
-    for archive_file in archive_files:
-        if archive_file["path"] not in used_archive_paths:
-            actions.append(
-                {
-                    "action": "delete",
-                    "source": archive_file["path"],
-                    "xxh3": archive_file["xxh3"],
-                }
-            )
-
     return {
         "priority": mod.priority,
         "mod_name": mod.mod_name,
@@ -217,19 +233,12 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
         "repository": mod.repository,
         "mod_id": mod.mod_id,
         "file_id": mod.file_id,
-        "archive_files": [_without_data(item) for item in archive_files],
+        # Only single-file downloads use member metadata for validation and naming.
+        **({"archive_files": [{"path": archive_files[0]["path"], "xxh3": archive_files[0]["xxh3"]}]}
+           if len(archive_files) == 1 else {}),
         "actions": actions,
+        **({"patchdata": package} if package is not None else {}),
     }
-
-
-
-def _read_tslpatch_order(path: Path | None) -> dict | list:
-    if path is None:
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
 
 
 
@@ -277,18 +286,12 @@ def _folder_files(
         rel_path = file_path.relative_to(relative_root).as_posix()
         item = {
             "path": rel_path.replace("\\", "/"),
-            "size": file_path.stat().st_size,
             "xxh3": file_hashes.get(file_path) or _file_hash(file_path),
         }
         if _is_text_path(rel_path):
             item["data"] = file_path.read_bytes()
         items.append(item)
     return items
-
-
-
-def _without_data(item: dict) -> dict:
-    return {key: value for key, value in item.items() if key != "data"}
 
 
 

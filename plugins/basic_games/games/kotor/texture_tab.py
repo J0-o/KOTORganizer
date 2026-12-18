@@ -86,7 +86,7 @@ class _TextureItem(QTreeWidgetItem):
 
 
 
-class Kotor2TextureTab(QWidget):
+class KotorTextureTab(QWidget):
     _EXTENSIONS = {".tga", ".tpc", ".txi", ".dds"}
     _WEIGHT_NONE = 0
     _WEIGHT_HIDDEN = 1
@@ -112,7 +112,7 @@ class Kotor2TextureTab(QWidget):
         refresh_btn.clicked.connect(self.refresh)
         auto_fix_btn = QPushButton("Auto Fix")
         auto_fix_btn.clicked.connect(self._undo_all_and_auto_fix)
-        unhide_btn = QPushButton("Undo All")
+        unhide_btn = QPushButton("Restore")
         unhide_btn.clicked.connect(self._unhide_all)
         header.addWidget(refresh_btn)
         header.addWidget(self._count_label)
@@ -202,8 +202,15 @@ class Kotor2TextureTab(QWidget):
             yield game_entry
 
 
-    def refresh(self):
-        self.schedule_refresh(immediate=True)
+    def refresh(self, *, force=False):
+        if force:
+            self._refresh_timer.stop()
+            self._refresh_now(force=True)
+        else:
+            self.schedule_refresh(immediate=True)
+        patcher = getattr(self._game, "_patcher_controller", None)
+        if patcher is not None:
+            patcher.mod_indicators.refresh()
 
 
     def major_error_count(self) -> int:
@@ -267,17 +274,7 @@ class Kotor2TextureTab(QWidget):
 
 
     def run_auto_fix_after_sync(self):
-        self._refresh_now(force=True)
-        self._auto_fix()
-        self._refresh_now(force=True)
-
-
-    def run_unhide_all_and_auto_fix_after_sync(self):
-        self._refresh_now(force=True)
-        self._unhide_all()
-        self._refresh_now(force=True)
-        self._auto_fix()
-        self._refresh_now(force=True)
+        self._auto_fix(force_refresh=True)
 
 
     def run_unhide_all_for_build(self):
@@ -514,7 +511,7 @@ class Kotor2TextureTab(QWidget):
                 return
             path.rename(new_path)
         except Exception as e:
-            logger.warning(f"[KOTOR2] Failed to toggle hidden state for {path}: {e}")
+            logger.warning(f"[KOTOR Textures] Failed to toggle hidden state for {path}: {e}")
         finally:
             self.refresh()
 
@@ -536,7 +533,7 @@ class Kotor2TextureTab(QWidget):
         return visible_by_base
 
 
-    def _auto_fix(self):
+    def _auto_fix(self, *, force_refresh=False):
         hidden_count = 0
         failed_paths: set[Path] = set()
         while True:
@@ -565,13 +562,13 @@ class Kotor2TextureTab(QWidget):
                     hidden_count += 1
                 except Exception as e:
                     failed_paths.add(path)
-                    logger.warning(f"[KOTOR2] Failed to auto-hide {path}: {e}")
+                    logger.warning(f"[KOTOR Textures] Failed to auto-hide {path}: {e}")
 
             if not changed:
                 break
 
-        self.refresh()
-        message = f"[KOTOR2 Textures] Auto Fix complete: {hidden_count} hidden, {len(failed_paths)} failed."
+        self.refresh(force=force_refresh)
+        message = f"[KOTOR Textures] Auto Fix complete: {hidden_count} hidden, {len(failed_paths)} failed."
         if failed_paths:
             logger.warning(message)
         else:
@@ -598,9 +595,9 @@ class Kotor2TextureTab(QWidget):
                 unhidden_count += 1
             except Exception as e:
                 failed_count += 1
-                logger.warning(f"[KOTOR2] Failed to unhide {path}: {e}")
+                logger.warning(f"[KOTOR Textures] Failed to unhide {path}: {e}")
         self.refresh()
-        message = f"[KOTOR2 Textures] Undo All complete: {unhidden_count} restored, {failed_count} failed."
+        message = f"[KOTOR Textures] Restore complete: {unhidden_count} restored, {failed_count} failed."
         if failed_count:
             logger.warning(message)
         else:

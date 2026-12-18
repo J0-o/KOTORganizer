@@ -1,5 +1,4 @@
 import json
-import subprocess
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -9,6 +8,7 @@ from PyQt6.QtCore import QPoint, QProcess, QThread, QTimer, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .exporter import BuildInputMod, InitialBuildMod, build_initial_instruction_set
+from .exporter import BuildInputMod, InitialBuildMod
 from .full_build_parser import BuildModEntry as _BuildModEntry
 from .full_build_parser import canonical_url as _canonical_url
 from .kotor_repo import (
@@ -100,8 +100,6 @@ class KotorBuilderWindow(QWidget):
         self._kotor_repo_error = ""
         self._download_queue: list[_BuildModEntry] = []
         self._download_process: QProcess | None = None
-        self._browser_process = None
-        self._browser_waiting: tuple[_BuildModEntry, Path, str, float, str, set[str], dict[str, str]] | None = None
         self._download_total = 0
         self._download_existing_names: set[str] = set()
         self._author_by_url: dict[str, str] = {}
@@ -453,6 +451,8 @@ class KotorBuilderWindow(QWidget):
         ordered_names = list(self._organizer.modList().allModsByProfilePriority())
         installed: list[_InstalledModEntry] = []
         for priority, mod_name in enumerate(ordered_names):
+            if mod_name.casefold().startswith("[patched]"):
+                continue
             mod_path = mods_root / mod_name
             if mod_path.exists() and mod_path.is_dir():
                 enabled = bool(self._organizer.modList().state(mod_name) & mobase.ModState.ACTIVE)
@@ -629,7 +629,7 @@ class KotorBuilderWindow(QWidget):
 
 
     def _process_next_build_download(self):
-        if self._download_process is not None or self._browser_waiting is not None:
+        if self._download_process is not None:
             return
         if not self._download_queue:
             self._download_total = 0
@@ -654,7 +654,7 @@ class KotorBuilderWindow(QWidget):
         if is_mega_url(url):
             if self._start_builder_mega_download(entry, url):
                 return
-        self._start_builder_browser_download(entry, url, "Browser fallback", self._basic_download_meta_fields(entry))
+        self._open_download_page(url)
 
 
     def _start_builder_deadlystream_download(self, entry: _BuildModEntry, url: str) -> bool:
@@ -698,8 +698,7 @@ class KotorBuilderWindow(QWidget):
             self._summary_label.setText(f"download failed: {entry.name}")
             self._details.appendPlainText(f"DeadlyScraper download failed for: {entry.name}")
             if url:
-                metadata = self._deadlystream_meta_fields_from_stdout(entry, stdout)
-                self._start_builder_browser_download(entry, url, "DeadlyScraper fallback", metadata)
+                self._open_download_page(url)
                 return
         QTimer.singleShot(0, self._process_next_build_download)
 
@@ -752,12 +751,7 @@ class KotorBuilderWindow(QWidget):
         self._summary_label.setText(f"download failed: {entry.name}")
         self._details.appendPlainText(f"MegaDownloader failed for: {entry.name}")
         if url:
-            self._start_builder_browser_download(
-                entry,
-                url,
-                "MegaDownloader fallback",
-                self._basic_download_meta_fields(entry),
-            )
+            self._open_download_page(url)
             return
         QTimer.singleShot(0, self._process_next_build_download)
 
@@ -862,137 +856,12 @@ class KotorBuilderWindow(QWidget):
         }
         return sorted(name for name in current_names if name not in self._download_existing_names)
 
-    def _start_builder_browser_download(self, entry: _BuildModEntry, url: str, reason: str, metadata: dict[str, str]):
-        downloads_path = Path(self._organizer.downloadsPath())
-        edge = self._edge_path()
-        if edge is None:
-            self._details.appendPlainText(f"{reason}: Edge not found; opened default browser.")
-            QDesktopServices.openUrl(QUrl(url))
-            QTimer.singleShot(0, self._process_next_build_download)
-            return
-        profile_dir = Path(self._organizer.profilePath()) / "builder_edge_profile"
-        self._write_edge_preferences(profile_dir, downloads_path)
-        try:
-            self._browser_process = subprocess.Popen(
-                [
-                    str(edge),
-                    f"--user-data-dir={profile_dir}",
-                    "--no-first-run",
-                    "--disable-sync",
-                    "--new-window",
-                    url,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception as exc:
-            self._details.appendPlainText(f"{reason}: Edge launch failed ({exc}); opened default browser.")
-            QDesktopServices.openUrl(QUrl(url))
-            QTimer.singleShot(0, self._process_next_build_download)
-            return
-
-        existing_names = {path.name for path in downloads_path.iterdir() if path.is_file()}
-        self._browser_waiting = (
-            entry,
-            downloads_path,
-            reason,
-            datetime.now().timestamp() + 900,
-            url,
-            existing_names,
-            dict(metadata),
-        )
-        current = self._download_total - len(self._download_queue)
-        self._summary_label.setText(f"waiting for browser download {current}/{self._download_total}: {entry.name}")
-        self._details.appendPlainText(f"{reason}: opened sandboxed Edge profile. Waiting for archive download.")
-        QTimer.singleShot(2000, self._poll_builder_browser_download)
-
-    def _poll_builder_browser_download(self):
-        if self._browser_waiting is None:
-            return
-        entry, downloads_path, reason, deadline, url, existing_names, metadata = self._browser_waiting
-        detected_path = self._detect_builder_browser_download(downloads_path, existing_names)
-        if detected_path is not None:
-            self._browser_waiting = None
-            self._finish_builder_browser_download(entry, detected_path, reason, metadata)
-            QTimer.singleShot(2500, self._close_builder_browser_process)
-            QTimer.singleShot(2600, self._process_next_build_download)
-            return
-        if datetime.now().timestamp() >= deadline:
-            self._browser_waiting = None
-            self._close_builder_browser_process()
-            self._details.appendPlainText(f"{reason}: sandboxed Edge did not finish within 15 minutes; opened default browser.")
-            QDesktopServices.openUrl(QUrl(url))
-            QTimer.singleShot(0, self._process_next_build_download)
-            return
-        QTimer.singleShot(2000, self._poll_builder_browser_download)
-
-    def _detect_builder_browser_download(self, downloads_path: Path, existing_names: set[str]) -> Path | None:
-        new_files = [
-            path
-            for path in downloads_path.iterdir()
-            if path.is_file()
-            and path.name not in existing_names
-            and not self._is_incomplete_download_name(path.name)
-        ]
-        if len(new_files) != 1:
-            return None
-        return new_files[0]
-
-    @staticmethod
-    def _is_incomplete_download_name(name: str) -> bool:
-        lower_name = name.casefold()
-        return (
-            lower_name.endswith(".crdownload")
-            or lower_name.endswith(".tmp")
-            or lower_name.endswith(".meta")
-            or lower_name.endswith(".part")
-            or lower_name.endswith(".partial")
-            or lower_name.endswith(".download")
-            or lower_name.endswith(".opdownload")
-            or lower_name.endswith(".unfinished")
-        )
-
-    def _finish_builder_browser_download(self, entry: _BuildModEntry, archive_path: Path, reason: str, metadata: dict[str, str]):
-        archive_name = archive_path.name
-        if metadata:
-            metadata = dict(metadata)
-            metadata["name"] = Path(archive_name).stem
-            write_download_meta(Path(self._organizer.downloadsPath()), archive_name, metadata)
-            self._download_meta_entries_cache = None
-        self._summary_label.setText(f"downloaded {entry.name}")
-        self._details.appendPlainText(f"{reason}: browser download detected for {entry.name} -> {archive_name}")
-
-    def _close_builder_browser_process(self):
-        process = self._browser_process
-        self._browser_process = None
-        if process is not None and process.poll() is None:
-            process.terminate()
-
-    @staticmethod
-    def _edge_path() -> Path | None:
-        for candidate in (
-            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-            Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-        ):
-            if candidate.exists():
-                return candidate
-        return None
-
-    @staticmethod
-    def _write_edge_preferences(profile_dir: Path, downloads_path: Path):
-        default_dir = profile_dir / "Default"
-        default_dir.mkdir(parents=True, exist_ok=True)
-        prefs_path = default_dir / "Preferences"
-        prefs = {}
-        if prefs_path.exists():
-            try:
-                prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
-            except Exception:
-                prefs = {}
-        prefs.setdefault("download", {})
-        prefs["download"]["default_directory"] = str(downloads_path)
-        prefs["download"]["prompt_for_download"] = False
-        prefs_path.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    def _open_download_page(self, url: str):
+        if QDesktopServices.openUrl(QUrl(url)):
+            self._details.appendPlainText("Opened download page in your default browser.")
+        else:
+            self._details.appendPlainText(f"Could not open download page: {url}")
+        QTimer.singleShot(0, self._process_next_build_download)
 
     def _rename_builder_deadlystream_download(self, entry: _BuildModEntry, downloaded_names: list[str]):
         expected_name = self._expected_builder_archive_name(entry)
@@ -1389,36 +1258,21 @@ class KotorBuilderWindow(QWidget):
             output_path = self._default_build_output_path()
             selected, _filter = QFileDialog.getSaveFileName(
                 self,
-                "Save Initial KSON Instruction Set",
+                "Save Initial KOTOR Mod Build",
                 str(output_path),
-                "KSON Archives (*.kson);;All Files (*)",
+                "KOTOR Mod Build (*.kbuild);;All Files (*)",
             )
             if not selected:
                 return
-            try:
-                result = build_initial_instruction_set(self._game.gameShortName(), Path(selected), initial_mods)
-            except Exception as exc:
-                self._details.setPlainText(f"Initial KSON build failed:\n{exc}")
-                QMessageBox.critical(self, "Initial KSON Failed", str(exc))
-                return
-            self._details.setPlainText(
-                "\n".join(
-                    [
-                        f"Wrote {result.mod_count} initial mod(s) to:",
-                        str(result.output_path),
-                        "",
-                        "This KSON was generated from downloaded archive metadata and contains no installed-file actions yet.",
-                    ]
-                )
-            )
+            self._start_build_worker(Path(selected), initial_mods)
             return
 
         output_path = self._default_build_output_path()
         selected, _filter = QFileDialog.getSaveFileName(
             self,
-            "Save KSON Instruction Set",
+            "Save KOTOR Mod Build",
             str(output_path),
-            "KSON Archives (*.kson);;All Files (*)",
+            "KOTOR Mod Build (*.kbuild);;All Files (*)",
         )
         if not selected:
             return
@@ -1427,18 +1281,13 @@ class KotorBuilderWindow(QWidget):
 
 
     def _prepare_for_build(self):
-        patcher_tab = getattr(self._game, "_patcher_tab", None)
-        clear_generated_patcher_mod = getattr(patcher_tab, "clear_generated_patcher_mod", None)
-        if callable(clear_generated_patcher_mod):
-            clear_generated_patcher_mod()
-
         texture_tab = getattr(self._game, "_texture_tab", None)
         run_unhide_all_for_build = getattr(texture_tab, "run_unhide_all_for_build", None)
         if callable(run_unhide_all_for_build):
             run_unhide_all_for_build()
 
 
-    def _start_build_worker(self, output_path: Path, valid_mods: list[BuildInputMod]):
+    def _start_build_worker(self, output_path: Path, valid_mods: list[BuildInputMod] | list[InitialBuildMod]):
         if self._build_thread is not None:
             return
         thread = QThread(self)
@@ -1446,7 +1295,7 @@ class KotorBuilderWindow(QWidget):
             self._game.gameShortName(),
             output_path,
             valid_mods,
-            Path(self._organizer.profilePath()) / "tslpatch_order.json",
+            Path(QApplication.instance().property("dataPath") or Path(self._organizer.modsPath()).parent) / "categories.dat",
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -1536,7 +1385,7 @@ class KotorBuilderWindow(QWidget):
 
 
     def _default_build_output_path(self) -> Path:
-        filename = f"{self._game.gameShortName().lower()}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.kson"
+        filename = f"{self._game.gameShortName().lower()}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.kbuild"
         try:
             profile_path = Path(self._organizer.profilePath())
             if profile_path.exists():
@@ -2217,7 +2066,7 @@ class KotorBuilderWindow(QWidget):
             "Mod-build URL(s):",
             *(entry.urls or ["(no URLs found)"]),
             "",
-            "To include this in a KSON build, install the mod in MO2 or choose this build entry as a manual match on an installed mod row.",
+            "To include this in a KBuild, install the mod in MO2 or choose this build entry as a manual match on an installed mod row.",
             "",
             f"Build source: {self._full_build_url()}",
         ]

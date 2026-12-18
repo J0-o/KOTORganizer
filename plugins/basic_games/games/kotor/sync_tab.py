@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -17,7 +18,7 @@ from PyQt6.QtGui import QBrush, QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
+    QFileDialog,
     QHeaderView,
     QHBoxLayout,
     QLabel,
@@ -33,17 +34,19 @@ from PyQt6.QtWidgets import (
 
 from archive_service import ArchiveService
 from hash_utils import file_hash
-from kson_io import load_kson
+from kbuild_io import BUILD_SUFFIX, active_build_path, load_active_build
 from mega_download import completed_mega_download, is_mega_url
 from sync_installer import SyncInstallResult
+from sync_progress import SyncProgressDialog
 from sync_workers import (
     _DownloadedValidationWorker,
     _FetchWorker,
     _SyncWorker,
     _ValidationWorker,
-    _kson_version_text_from_name,
+    _kbuild_version_text_from_name,
 )
 from ui_theme import (
+    _refresh_mo2_now,
     configure_download_button,
     configure_refresh_button,
     configure_tree_widget,
@@ -58,14 +61,14 @@ logger = logging.getLogger("mobase")
 
 
 def _log_info(message: str):
-    logger.info(f"[KOTOR2 Sync] {message}")
+    logger.info(f"[KOTOR Sync] {message}")
 
 
 def _log_warning(message: str):
     cleaned = " ".join(str(message).split())
     if len(cleaned) > 500:
         cleaned = f"{cleaned[:497]}..."
-    logger.warning(f"[KOTOR2 Sync] {cleaned}")
+    logger.warning(f"[KOTOR Sync] {cleaned}")
 
 
 
@@ -97,11 +100,21 @@ class _DeadlyStreamVersionWorker(QObject):
         self.finished.emit(result)
 
 
-class Kotor2SyncTab(QWidget):
+@dataclass
+class _NexusTransfer:
+    download_id: int
+    row: QTreeWidgetItem
+    mod: dict
+    deadline: float
+    size: int = -1
+    completed: bool = False
+
+
+class KotorSyncTab(QWidget):
     _FETCH_TIMEOUT_SECONDS = 20
     _DOWNLOAD_QUEUE_DELAY_MS = 3000
     _NEXUS_START_TIMEOUT_SECONDS = 15
-    _KSON_REPO = "J0-o/kson_modlist"
+    _BUILD_REPO = "J0-o/kson_modlist"
 
 
     def __init__(self, parent: QWidget | None, organizer: mobase.IOrganizer, game):
@@ -110,8 +123,10 @@ class Kotor2SyncTab(QWidget):
         self._game = game
         self._download_queue: list[tuple[QTreeWidgetItem, dict]] = []
         self._download_batch: list[tuple[QTreeWidgetItem, dict]] = []
+        self._next_download_timer = QTimer(self)
+        self._next_download_timer.setSingleShot(True)
+        self._next_download_timer.timeout.connect(self._process_next_download)
         self._download_process: QProcess | None = None
-        self._download_process_context: tuple[QTreeWidgetItem, dict, set[str]] | None = None
         self._deadlystream_version_thread: QThread | None = None
         self._deadlystream_version_worker: _DeadlyStreamVersionWorker | None = None
         self._deadlystream_version_context: tuple[QTreeWidgetItem, dict, str, str] | None = None
@@ -120,8 +135,7 @@ class Kotor2SyncTab(QWidget):
         self._download_validation_context: tuple[QTreeWidgetItem, dict, Path, str, bool] | None = None
         self._download_validation_continue_pending = False
         self._download_cancel_requested = False
-        self._nexus_waiting: tuple[QTreeWidgetItem, dict, Path, float, set[str]] | None = None
-        self._nexus_download_id: int | None = None
+        self._nexus_waiting: _NexusTransfer | None = None
         self._nexus_auto_download_available: bool | None = None
         self._fetch_thread: QThread | None = None
         self._fetch_worker: _FetchWorker | None = None
@@ -130,9 +144,10 @@ class Kotor2SyncTab(QWidget):
         self._validation_sorting_enabled: bool | None = None
         self._sync_thread: QThread | None = None
         self._sync_worker: _SyncWorker | None = None
-        self._sync_temp_kson_path: Path | None = None
+        self._sync_temp_kbuild_path: Path | None = None
         self._sync_progress_lines: list[str] = []
         self._sync_busy = False
+        self._progress_window = SyncProgressDialog(self, self._stop_downloads)
         self._validated_for_sync = False
         self._download_missing_available = False
 
@@ -142,10 +157,6 @@ class Kotor2SyncTab(QWidget):
 
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
-        self._summary_label = QLabel("0 mods")
-        self._kson_selector = QComboBox(self)
-        self._kson_selector.setMinimumContentsLength(19)
-        self._kson_selector.setToolTip("Select which of the latest three KSON builds Refresh should use.")
         self._refresh_btn = QPushButton("Refresh")
         configure_refresh_button(self._refresh_btn)
         self._refresh_btn.clicked.connect(self._refresh_fetch_validate)
@@ -162,17 +173,14 @@ class Kotor2SyncTab(QWidget):
         header.addWidget(self._refresh_btn)
         header.addWidget(self._download_btn)
         header.addWidget(self._stop_download_btn)
-        header.addWidget(self._summary_label)
         header.addStretch()
-        header.addWidget(QLabel("Build:"))
-        header.addWidget(self._kson_selector)
         header.addWidget(self._sync_btn)
         layout.addLayout(header)
 
         self._tree = QTreeWidget(self)
-        self._tree.setColumnCount(10)
+        self._tree.setColumnCount(9)
         self._tree.setHeaderLabels(
-            ["State", "Priority", "Mod", "Enabled", "Archive", "Version", "Release Date", "Source", "Files", "Actions"]
+            ["State", "Priority", "Mod", "Enabled", "Archive", "Version", "Release Date", "Source", "Actions"]
         )
         configure_tree_widget(
             self._tree,
@@ -183,7 +191,7 @@ class Kotor2SyncTab(QWidget):
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._show_context_menu)
         header_view = self._tree.header()
-        set_header_resize_mode(header_view, QHeaderView.ResizeMode.Interactive, 10)
+        set_header_resize_mode(header_view, QHeaderView.ResizeMode.Interactive, 9)
         self._tree.setColumnWidth(0, 70)
         self._tree.setColumnWidth(1, 70)
         self._tree.setColumnWidth(2, 300)
@@ -193,52 +201,66 @@ class Kotor2SyncTab(QWidget):
         self._tree.setColumnWidth(6, 150)
         self._tree.setColumnWidth(7, 120)
         self._tree.setColumnWidth(8, 70)
-        self._tree.setColumnWidth(9, 70)
         layout.addWidget(self._tree, 3)
+
+        footer = QHBoxLayout()
+        self._summary_label = QLabel("0 mods")
+        self._active_build_label = QLabel(self)
+        self._active_build_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._load_build_btn = QPushButton("Load", self)
+        self._load_build_btn.clicked.connect(self._choose_custom_kbuild)
+        footer.addWidget(self._summary_label)
+        footer.addStretch()
+        footer.addWidget(self._active_build_label)
+        footer.addWidget(self._load_build_btn)
+        layout.addLayout(footer)
 
         self._details = QPlainTextEdit(self)
         self._details.setReadOnly(True)
         self._details.setVisible(False)
 
-        self._reload_kson_choices()
         self.refresh()
 
 
     def _refresh_fetch_validate(self):
-        if (
-            self._fetch_thread is not None
-            or self._validation_thread is not None
-            or self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-        ):
+        if self._download_start_blocked():
             return
-        self._set_download_missing_available(False)
-        self.refresh()
-        QTimer.singleShot(0, self._refresh_sync_skip_row_styles)
-        self._start_fetch_latest_manifest()
+        self._start_manifest_load()
+
+
+    def _choose_custom_kbuild(self):
+        if self._download_start_blocked():
+            return
+        profile = self._profile_build_dir()
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Load Custom KBuild", str(profile), "KBuild files (*.kbuild)",
+        )
+        if filename and profile == self._profile_build_dir() and not self._download_start_blocked():
+            self._start_manifest_load(Path(filename))
 
 
     def refresh(self):
         self._tree.clear()
         self._validated_for_sync = False
         self._update_sync_button_state()
-        kson = self._read_cached_kson()
-        version_text = self._cached_kson_version_text()
-        if kson is None:
-            row = QTreeWidgetItem(["Info", "", "No cached KSON", "", "", "", "", "Press Fetch", "", ""])
+        kbuild = self._read_cached_kbuild()
+        selected_name = str((kbuild or {}).get("_selected_kson_name") or "")
+        self._active_build_label.setText(f"Build: {selected_name}" if selected_name else "")
+        version_text = _kbuild_version_text_from_name(selected_name or str((kbuild or {}).get("_source_url") or ""))
+        if kbuild is None:
+            row = QTreeWidgetItem(["Info", "", "No cached KBuild", "", "", "", "", "Refresh or load a KBuild", ""])
             row.setData(
                 0,
                 Qt.ItemDataRole.UserRole,
                 "\n".join(
                     [
-                        "No cached sync KSON exists yet.",
+                        "No cached build exists yet.",
                         "",
                         f"Game: {self._game.gameName()}",
                         f"Cache path: {self._cache_path()}",
-                        f"KSON version: {version_text}",
+                        f"KBuild version: {version_text}",
                         "",
-                        "Press Fetch to download the latest KSON build for this game.",
+                        "Refresh to fetch the latest KBuild, or load a custom KBuild from disk.",
                     ]
                 ),
             )
@@ -248,20 +270,18 @@ class Kotor2SyncTab(QWidget):
             self._update_details()
             return
 
-        mods = kson.get("mods", [])
-        build_name = str(kson.get("game") or self._build_key())
-        source_url = str(kson.get("_source_url") or "")
-        fetched_at = str(kson.get("_fetched_at") or "")
-        patch_order_count = self._patch_order_count(kson.get("tslpatch_order"))
+        mods = kbuild.get("mods", [])
+        build_name = str(kbuild.get("game") or self._build_key())
+        source_url = str(kbuild.get("_source_url") or "")
+        fetched_at = str(kbuild.get("_fetched_at") or "")
         for mod in mods:
-            mod_name = self._kson_mod_name(mod)
+            mod_name = ArchiveService.kbuild_mod_name(mod)
             if not mod_name:
                 continue
-            skipped = self._kson_mod_skipped(mod) if isinstance(mod, dict) else False
-            enabled_label = "Enabled" if self._kson_mod_enabled(mod) else "Disabled"
+            skipped = self._kbuild_mod_skipped(mod) if isinstance(mod, dict) else False
+            enabled_label = "Enabled" if self._kbuild_mod_enabled(mod) else "Disabled"
             priority = mod.get("priority") if isinstance(mod, dict) else None
             mod_url = str(mod.get("url") or "").strip() if isinstance(mod, dict) else ""
-            archive_files = mod.get("archive_files", []) if isinstance(mod, dict) else []
             actions = mod.get("actions", []) if isinstance(mod, dict) else []
             row = _NumericTreeWidgetItem(
                 [
@@ -269,11 +289,10 @@ class Kotor2SyncTab(QWidget):
                     str(priority if priority is not None else ""),
                     mod_name,
                     enabled_label,
-                    self._display_archive_name(mod) if isinstance(mod, dict) else "",
+                    ArchiveService.expected_archive_name(mod) if isinstance(mod, dict) else "",
                     str(mod.get("version") or "").strip() if isinstance(mod, dict) else "",
                     str(mod.get("release_date") or "").strip() if isinstance(mod, dict) else "",
                     self._source_label(mod_url),
-                    str(len(archive_files)) if isinstance(archive_files, list) else "",
                     str(len(actions)) if isinstance(actions, list) else "",
                 ]
             )
@@ -282,8 +301,7 @@ class Kotor2SyncTab(QWidget):
             row.setData(0, Qt.ItemDataRole.UserRole + 2, skipped)
             row.setData(0, Qt.ItemDataRole.UserRole + 3, "")
             row.setData(1, Qt.ItemDataRole.UserRole + 10, int(priority) if str(priority).lstrip("-").isdigit() else -1)
-            row.setData(8, Qt.ItemDataRole.UserRole + 10, len(archive_files) if isinstance(archive_files, list) else -1)
-            row.setData(9, Qt.ItemDataRole.UserRole + 10, len(actions) if isinstance(actions, list) else -1)
+            row.setData(8, Qt.ItemDataRole.UserRole + 10, len(actions) if isinstance(actions, list) else -1)
             self._apply_sync_skip_row_style(row, skipped)
             row.setData(
                 0,
@@ -295,9 +313,8 @@ class Kotor2SyncTab(QWidget):
                         f"Enabled: {enabled_label}",
                         f"Sync: {'Skipped' if skipped else 'Included'}",
                         f"Fetched: {fetched_at or '(unknown)'}",
-                        f"KSON version: {version_text}",
+                        f"KBuild version: {version_text}",
                         f"Source URL: {source_url or '(unknown)'}",
-                        f"TSLPatch order entries: {patch_order_count}",
                         f"Cache file: {self._cache_path()}",
                     ]
                 ),
@@ -311,13 +328,15 @@ class Kotor2SyncTab(QWidget):
         self._update_details()
 
 
+    def _download_start_blocked(self) -> bool:
+        return bool(self._download_batch) or any(worker is not None for worker in (
+            self._deadlystream_version_thread, self._download_process, self._nexus_waiting,
+            self._download_validation_thread, self._validation_thread, self._fetch_thread,
+        )) or self._sync_busy
+
+
     def _download_missing_archives(self):
-        if (
-            self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-            or self._validation_thread is not None
-        ):
+        if self._download_start_blocked():
             return
         self._download_queue = []
         self._download_batch = []
@@ -329,7 +348,7 @@ class Kotor2SyncTab(QWidget):
                 continue
             if self._row_is_sync_skipped(row):
                 continue
-            archive_name = self._expected_archive_name(mod)
+            archive_name = ArchiveService.expected_archive_name(mod)
             url = str(mod.get("url") or "").strip()
             if not self._row_needs_missing_download(row):
                 continue
@@ -358,17 +377,17 @@ class Kotor2SyncTab(QWidget):
 
         row, mod = self._download_queue.pop(0)
         if self._row_is_sync_skipped(row):
-            QTimer.singleShot(0, self._process_next_download)
+            self._next_download_timer.start(0)
             return
-        mod_name = self._kson_mod_name(mod)
-        archive_name = self._expected_archive_name(mod)
+        mod_name = ArchiveService.kbuild_mod_name(mod)
+        archive_name = ArchiveService.expected_archive_name(mod)
         if archive_name:
             existing_archive_path = self._row_archive_path(row)
             if existing_archive_path is not None:
                 self._mark_downloaded(row, mod, existing_archive_path, "Archive already exists in downloads.", continue_queue=True)
                 return
             if row.text(0) in {"Hash OK", "Empty OK"}:
-                QTimer.singleShot(0, self._process_next_download)
+                self._next_download_timer.start(0)
                 return
         url = str(mod.get("url") or "").strip()
         host = urlparse(url).netloc.lower()
@@ -385,14 +404,18 @@ class Kotor2SyncTab(QWidget):
                 ]
             )
         )
+        batch = self._download_batch
         QApplication.processEvents()
+        if self._download_batch is not batch:
+            return
 
         if not url:
-            self._fail_download_and_continue(row, mod, "No URL in KSON. Download this archive manually.")
+            self._fail_download_and_continue(row, mod, "No URL in KBuild. Download this archive manually.")
             return
         if "deadlystream.com" in host and self._start_deadlystream_download(row, mod, url, archive_name):
             return
-        if "nexusmods.com" in host and self._start_nexus_download(row, mod, url):
+        if "nexusmods.com" in host:
+            self._start_nexus_download(row, mod, url)
             return
         if is_mega_url(url) and self._start_mega_download(row, mod, url):
             return
@@ -400,8 +423,8 @@ class Kotor2SyncTab(QWidget):
 
 
     def _fail_download_and_continue(self, row: QTreeWidgetItem, mod: dict, result: str):
-        self._mark_download_failed(row, mod, result)
-        QTimer.singleShot(0, self._process_next_download)
+        self._set_download_status(row, mod, "Failed", result)
+        self._next_download_timer.start(0)
 
 
     def _finish_download_queue(self):
@@ -415,7 +438,7 @@ class Kotor2SyncTab(QWidget):
         failed = [(row, mod) for row, mod in batch if row.text(0) not in {"Hash OK", "Empty OK"}]
         summary = f"Downloaded and validated: {len(succeeded)}\nNeeds manual download: {len(failed)}"
         if failed:
-            names = [self._kson_mod_name(mod) for _row, mod in failed]
+            names = [ArchiveService.kbuild_mod_name(mod) for _row, mod in failed]
             displayed_names = names[:8]
             summary += "\n\nManual downloads:\n" + "\n".join(f"• {name}" for name in displayed_names)
             if len(names) > len(displayed_names):
@@ -460,7 +483,7 @@ class Kotor2SyncTab(QWidget):
         row, mod, url, archive_name = context
         if self._download_cancel_requested:
             self._download_cancel_requested = False
-            self._mark_download_stopped(row, mod, "DeadlyScraper version lookup stopped.")
+            self._set_download_status(row, mod, "Stopped", "DeadlyScraper version lookup stopped.")
             self._download_btn.setEnabled(self._download_missing_available)
             self._stop_download_btn.setEnabled(False)
             return
@@ -483,62 +506,12 @@ class Kotor2SyncTab(QWidget):
         selected_version: str,
     ):
         scraper = Path(__file__).resolve().parent / "DeadlyScraper.exe"
-        process = QProcess(self)
-        self._download_process = process
-        self._download_process_context = (
-            row,
-            mod,
-            {path.name for path in self._downloads_path().iterdir() if path.is_file()},
-        )
-        self._stop_download_btn.setEnabled(True)
-        process.finished.connect(
-            lambda _code, _status, row=row, mod=mod, process=process:
-            self._finish_deadlystream_download(row, mod, process)
-        )
         args = [url]
         if selected_version:
             args.extend(["--version", selected_version])
-        args.extend(["--download", str(self._downloads_path())])
         if archive_name and not self._is_tslrcm_expected_archive_name(archive_name):
             args.extend(["--file", ArchiveService.deadlystream_download_name(mod)])
-        process.start(str(scraper), args)
-
-
-    def _finish_deadlystream_download(self, row: QTreeWidgetItem, mod: dict, process: QProcess):
-        stdout = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
-        stderr = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
-        author = self._deadlystream_author_from_stdout(stdout)
-        if author:
-            mod["author"] = author
-        self._download_process = None
-        context = self._download_process_context
-        self._download_process_context = None
-        if self._download_cancel_requested:
-            self._download_cancel_requested = False
-            if context is not None:
-                cancel_row, cancel_mod, existing_names = context
-                self._cleanup_download_artifacts(existing_names)
-                self._mark_download_stopped(cancel_row, cancel_mod, "DeadlyScraper download stopped and cleaned up.")
-            self._download_btn.setEnabled(self._download_missing_available)
-            self._stop_download_btn.setEnabled(False)
-            return
-        existing_names = context[2] if context is not None else set()
-        downloaded_path = self._detect_new_download(existing_names)
-        if downloaded_path is not None:
-            self._mark_downloaded(row, mod, downloaded_path, "Downloaded with DeadlyScraper.", continue_queue=True)
-            return
-        self._append_download_detail(
-            "\n".join(
-                [
-                    "DeadlyScraper did not produce the expected archive.",
-                    stdout,
-                    stderr,
-                ]
-            ).strip()
-            ,
-            warning=True,
-        )
-        self._fail_download_and_continue(row, mod, "DeadlyScraper failed. Download this archive manually.")
+        self._launch_download_process(row, mod, scraper, [*args, "--download"], "DeadlyScraper")
 
 
     def _start_mega_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
@@ -546,65 +519,74 @@ class Kotor2SyncTab(QWidget):
         if not downloader.exists():
             self._append_download_detail("MegaDownloader.exe is missing; automatic download is unavailable.", warning=True)
             return False
+        self._launch_download_process(row, mod, downloader, [url], "MEGA")
+        return True
+
+
+    def _launch_download_process(self, row, mod, executable, args, provider):
+        downloads = self._downloads_path()
+        try:
+            staging = tempfile.TemporaryDirectory(dir=downloads, prefix=".kotorganizer-")
+        except OSError as error:
+            self._fail_download_and_continue(row, mod, f"{provider} download could not start: {error}")
+            return
+        folder = Path(staging.name)
         process = QProcess(self)
         self._download_process = process
-        self._download_process_context = (
-            row,
-            mod,
-            {path.name for path in self._downloads_path().iterdir() if path.is_file()},
-        )
         self._stop_download_btn.setEnabled(True)
-        process.finished.connect(
-            lambda code, _status, row=row, mod=mod, process=process:
-            self._finish_mega_download(row, mod, process, code)
-        )
-        self._append_download_detail(f"Starting MEGA download to {self._downloads_path()}")
-        process.start(str(downloader), [url, str(self._downloads_path())])
-        return True
+
+        def finish(exit_code):
+            if self._download_process is not process:
+                return
+            self._download_process = None
+            try:
+                if self._download_cancel_requested:
+                    self._download_cancel_requested = False
+                    self._set_download_status(row, mod, "Stopped", f"{provider} download stopped.")
+                    self._download_btn.setEnabled(self._download_missing_available)
+                    self._stop_download_btn.setEnabled(False)
+                    return
+                stdout = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
+                if provider == "DeadlyScraper":
+                    author = self._deadlystream_author_from_stdout(stdout.strip())
+                    if author:
+                        mod["author"] = author
+                candidate = completed_mega_download(stdout, folder) if provider == "MEGA" else None
+                if candidate is None:
+                    candidate = ArchiveService(folder).detect_new_download(set())
+                if exit_code or candidate is None:
+                    stderr = bytes(process.readAllStandardError()).decode("utf-8", errors="replace")
+                    raise OSError(stderr.strip() or stdout.strip() or "No completed archive.")
+                destination = downloads / candidate.name
+                suffix = 0
+                while True:
+                    try:
+                        candidate.rename(destination)
+                        break
+                    except FileExistsError:
+                        suffix += 1
+                        destination = downloads / f"{candidate.stem} ({suffix}){candidate.suffix}"
+                self._mark_downloaded(row, mod, destination, f"Downloaded with {provider}.", continue_queue=True)
+            except OSError as error:
+                self._append_download_detail(str(error), warning=True)
+                self._fail_download_and_continue(row, mod, f"{provider} failed. Download this archive manually.")
+            finally:
+                staging.cleanup()
+                process.deleteLater()
+
+        process.finished.connect(lambda code, _status: finish(code))
+        process.errorOccurred.connect(lambda error: finish(-1) if error == QProcess.ProcessError.FailedToStart else None)
+        process.start(str(executable), [*args, str(folder)])
 
 
-    def _finish_mega_download(self, row: QTreeWidgetItem, mod: dict, process: QProcess, exit_code: int):
-        stdout = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
-        stderr = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
-        self._download_process = None
-        context = self._download_process_context
-        self._download_process_context = None
-        if self._download_cancel_requested:
-            self._download_cancel_requested = False
-            if context is not None:
-                cancel_row, cancel_mod, existing_names = context
-                self._cleanup_download_artifacts(existing_names)
-                self._mark_download_stopped(cancel_row, cancel_mod, "MEGA download stopped and cleaned up.")
-            self._download_btn.setEnabled(self._download_missing_available)
-            self._stop_download_btn.setEnabled(False)
-            return
-
-        existing_names = context[2] if context is not None else set()
-        downloaded_path = completed_mega_download(stdout, self._downloads_path())
-        if downloaded_path is None:
-            downloaded_path = self._detect_new_download(existing_names)
-        if exit_code == 0 and downloaded_path is not None:
-            self._mark_downloaded(row, mod, downloaded_path, "Downloaded with MegaDownloader.", continue_queue=True)
-            return
-
-        details = ["MegaDownloader failed."]
-        if stdout:
-            details.append(stdout)
-        if stderr:
-            details.append(stderr)
-        self._append_download_detail("\n".join(details), warning=True)
-        self._fail_download_and_continue(row, mod, "MegaDownloader failed. Download this archive manually.")
-
-
-    def _start_nexus_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
+    def _start_nexus_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> None:
         if self._nexus_auto_download_available is False:
             self._fail_download_and_continue(row, mod, "MO2/Nexus automatic download is unavailable. Download this archive manually.")
-            return True
+            return
         if self._start_nxm_download(row, mod, url):
-            return True
+            return
         self._nexus_auto_download_available = False
         self._fail_download_and_continue(row, mod, "MO2/Nexus automatic download could not start. Download this archive manually.")
-        return True
 
 
     def _start_nxm_download(self, row: QTreeWidgetItem, mod: dict, url: str) -> bool:
@@ -612,13 +594,12 @@ class Kotor2SyncTab(QWidget):
         file_id = str(mod.get("file_id") or mod.get("fileID") or "").strip()
         if not mod_id or not file_id or not file_id.isdigit() or int(file_id) <= 0:
             self._append_download_detail(
-                "Nexus KSON entry has no usable file_id from archive.meta; cannot create nxm:// manager link.",
+                "Nexus KBuild entry has no usable file_id from archive.meta; cannot create nxm:// manager link.",
                 warning=True,
             )
             return False
 
         nxm_url = f"nxm://{self._nexus_game_name()}/mods/{mod_id}/files/{file_id}"
-        existing_names = {path.name for path in self._downloads_path().iterdir() if path.is_file()}
         try:
             download_id = self._organizer.downloadManager().startDownloadNexusFileForGame(
                 self._nexus_game_name(),
@@ -632,46 +613,29 @@ class Kotor2SyncTab(QWidget):
             self._append_download_detail("MO2 Nexus download could not start.", warning=True)
             return False
 
-        self._nexus_download_id = download_id
-        self._mark_download_pending(row, mod, f"Started MO2/Nexus download: {nxm_url}")
-        self._nexus_waiting = (
-            row,
-            mod,
-            self._downloads_path() / html.unescape(self._expected_archive_name(mod)),
-            time.monotonic() + self._NEXUS_START_TIMEOUT_SECONDS,
-            existing_names,
-        )
+        transfer = _NexusTransfer(download_id, row, mod, time.monotonic() + self._NEXUS_START_TIMEOUT_SECONDS)
+        self._nexus_waiting = transfer
+        self._set_download_status(row, mod, "Pending", f"Started MO2/Nexus download: {nxm_url}")
         self._stop_download_btn.setEnabled(True)
-        QTimer.singleShot(2000, self._poll_nexus_download)
+        QTimer.singleShot(2000, lambda: self._poll_nexus_download(transfer))
         return True
 
 
     def _finish_nexus_download(self, download_id: int):
-        if download_id != self._nexus_download_id:
-            return
-        self._nexus_auto_download_available = True
-        self._nexus_download_id = None
-        if self._nexus_waiting is not None:
-            row, mod, expected_path, _deadline, existing_names = self._nexus_waiting
-            self._nexus_waiting = (
-                row,
-                mod,
-                expected_path,
-                time.monotonic() + 900,
-                existing_names,
-            )
-        QTimer.singleShot(0, self._poll_nexus_download)
+        transfer = self._nexus_waiting
+        if transfer is not None and transfer.download_id == download_id:
+            transfer.completed = True
+            transfer.deadline = time.monotonic() + 900
 
 
     def _fail_nexus_download(self, download_id: int):
-        if download_id != self._nexus_download_id or self._nexus_waiting is None:
+        transfer = self._nexus_waiting
+        if transfer is None or transfer.download_id != download_id:
             return
-        row, mod, _expected_path, _deadline, _existing_names = self._nexus_waiting
         self._nexus_auto_download_available = False
-        self._nexus_download_id = None
         self._nexus_waiting = None
         QTimer.singleShot(0, self._refresh_download_manager_view)
-        self._fail_download_and_continue(row, mod, "MO2/Nexus download failed. Download this archive manually.")
+        self._fail_download_and_continue(transfer.row, transfer.mod, "MO2/Nexus download failed. Download this archive manually.")
 
 
     def _refresh_download_manager_view(self):
@@ -697,54 +661,36 @@ class Kotor2SyncTab(QWidget):
         return str(payload.get("Author") or payload.get("author") or "").strip()
 
 
-    def _poll_nexus_download(self):
-        if self._nexus_waiting is None:
+    def _poll_nexus_download(self, transfer):
+        if transfer is not self._nexus_waiting:
             return
-        row, mod, expected_path, deadline, existing_names = self._nexus_waiting
-        detected_path = self._detect_nexus_download(expected_path, existing_names)
-        if detected_path is not None:
-            self._nexus_waiting = None
-            self._nexus_download_id = None
-            self._mark_downloaded(row, mod, detected_path, "MO2/Nexus download detected.", continue_queue=True)
-            return
-        if self._has_new_download_artifact(existing_names):
-            self._nexus_auto_download_available = True
-            self._nexus_waiting = (
-                row,
-                mod,
-                expected_path,
-                time.monotonic() + 900,
-                existing_names,
-            )
-            QTimer.singleShot(2000, self._poll_nexus_download)
-            return
-        if time.monotonic() >= deadline:
-            self._nexus_waiting = None
-            self._nexus_download_id = None
-            self._nexus_auto_download_available = False
-            self._fail_download_and_continue(row, mod, "MO2/Nexus download timed out. Download this archive manually.")
-            return
-        QTimer.singleShot(2000, self._poll_nexus_download)
-
-
-    def _detect_nexus_download(self, expected_path: Path, existing_names: set[str]) -> Path | None:
-        return self._archive_service().detect_browser_download(expected_path, existing_names)
-
-    def _detect_new_download(self, existing_names: set[str]) -> Path | None:
-        return self._archive_service().detect_new_download(existing_names)
-
-    def _has_new_download_artifact(self, existing_names: set[str]) -> bool:
+        now = time.monotonic()
         try:
-            return any(path.is_file() and path.name not in existing_names for path in self._downloads_path().iterdir())
-        except Exception:
-            return False
-
-    @staticmethod
-    def _is_incomplete_download_name(name: str) -> bool:
-        return ArchiveService.is_incomplete_download_name(name)
+            name = self._organizer.downloadManager().downloadPath(transfer.download_id)
+            if name:
+                path = Path(name)
+                if transfer.completed and path.is_file() and not ArchiveService.is_incomplete_download_name(path.name):
+                    self._nexus_waiting = None
+                    self._nexus_auto_download_available = True
+                    self._mark_downloaded(transfer.row, transfer.mod, path, "MO2/Nexus download completed.", continue_queue=True)
+                    return
+                partial = path if path.is_file() else path.with_name(path.name + ".unfinished")
+                size = partial.stat().st_size
+                if size > transfer.size:
+                    transfer.size = size
+                    transfer.deadline = now + 900
+        except (OSError, RuntimeError, ValueError):
+            pass
+        if now >= transfer.deadline:
+            self._nexus_waiting = None
+            self._nexus_auto_download_available = False
+            self._fail_download_and_continue(transfer.row, transfer.mod, "MO2/Nexus download timed out. Download this archive manually.")
+            return
+        QTimer.singleShot(2000, lambda: self._poll_nexus_download(transfer))
 
 
     def _stop_downloads(self):
+        self._next_download_timer.stop()
         self._download_queue = []
         self._download_batch = []
         self._download_validation_continue_pending = False
@@ -762,6 +708,8 @@ class Kotor2SyncTab(QWidget):
             return
         if self._sync_worker is not None:
             self._sync_worker.cancel()
+            self._progress_window.stop.setEnabled(False)
+            self._progress_window.status.setText("Stopping after the current mod…")
             self._stop_download_btn.setEnabled(False)
             self._summary_label.setText("Stopping sync...")
             self._details.appendPlainText("\nStopping sync after the current mod...")
@@ -780,33 +728,11 @@ class Kotor2SyncTab(QWidget):
             self._details.appendPlainText("\nStopping after the DeadlyStream version lookup...")
             return
         if self._nexus_waiting is not None:
-            row, mod, _expected_path, _deadline, existing_names = self._nexus_waiting
+            row, mod = self._nexus_waiting.row, self._nexus_waiting.mod
             self._nexus_waiting = None
-            self._nexus_download_id = None
-            self._cleanup_download_artifacts(existing_names)
-            self._mark_download_stopped(row, mod, "MO2/Nexus download stopped and cleaned up.")
+            self._set_download_status(row, mod, "Stopped", "Stopped waiting for the MO2/Nexus download.")
         self._download_btn.setEnabled(self._download_missing_available)
         self._stop_download_btn.setEnabled(False)
-
-    def _cleanup_download_artifacts(self, existing_names: set[str]):
-        try:
-            candidates = [path for path in self._downloads_path().iterdir() if path.is_file()]
-        except Exception:
-            return
-        for path in candidates:
-            if path.name in existing_names:
-                continue
-            try:
-                path.unlink()
-            except Exception:
-                continue
-            meta_path = path.with_name(f"{path.name}.meta")
-            if meta_path.exists():
-                try:
-                    meta_path.unlink()
-                except Exception:
-                    pass
-
 
     def _mark_downloaded(
         self,
@@ -819,8 +745,8 @@ class Kotor2SyncTab(QWidget):
         self._set_validation_row(
             row,
             "Hashing",
-            self._kson_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             archive_path,
             "",
@@ -839,7 +765,7 @@ class Kotor2SyncTab(QWidget):
         if self._download_validation_thread is not None:
             _log_warning("Download validation skipped: another downloaded archive is already being validated.")
             if continue_queue:
-                QTimer.singleShot(0, self._process_next_download)
+                self._next_download_timer.start(0)
             return
         thread = QThread(self)
         worker = _DownloadedValidationWorker(self._downloads_path(), self._cache_path(), mod, archive_path)
@@ -873,7 +799,7 @@ class Kotor2SyncTab(QWidget):
         validation_result = str(validation.get("bucket") or "skipped")
         if validation_result == "ok":
             self._capture_downloaded_archive_metadata(mod, archive_path)
-            row.setText(4, self._display_archive_name(mod))
+            row.setText(4, ArchiveService.expected_archive_name(mod))
             self._write_archive_meta(mod, archive_path)
         details = str(row.data(0, Qt.ItemDataRole.UserRole) or "")
         if details:
@@ -893,7 +819,7 @@ class Kotor2SyncTab(QWidget):
             return
         row, mod, archive_path, _result, continue_queue = context
         if "stopped" in message.lower():
-            self._mark_download_stopped(row, mod, message)
+            self._set_download_status(row, mod, "Stopped", message)
             self._download_validation_continue_pending = False
             self._download_queue = []
             self._download_batch = []
@@ -901,8 +827,8 @@ class Kotor2SyncTab(QWidget):
         self._set_validation_row(
             row,
             "Hash Fail",
-            self._kson_mod_name(mod),
-            self._expected_archive_name(mod),
+            ArchiveService.kbuild_mod_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             archive_path,
             "",
@@ -921,40 +847,15 @@ class Kotor2SyncTab(QWidget):
         if not continue_pending and self._download_process is None and self._nexus_waiting is None:
             self._stop_download_btn.setEnabled(False)
         if continue_pending:
-            QTimer.singleShot(self._DOWNLOAD_QUEUE_DELAY_MS, self._process_next_download)
+            self._next_download_timer.start(self._DOWNLOAD_QUEUE_DELAY_MS)
 
 
-    def _mark_download_pending(self, row: QTreeWidgetItem, mod: dict, result: str):
+    def _set_download_status(self, row: QTreeWidgetItem, mod: dict, status: str, result: str):
         self._set_validation_row(
             row,
-            "Pending",
-            self._kson_mod_name(mod),
-            self._expected_archive_name(mod),
-            str(mod.get("archive_xxh3") or "").strip().lower(),
-            None,
-            "",
-            result,
-        )
-
-
-    def _mark_download_failed(self, row: QTreeWidgetItem, mod: dict, result: str):
-        self._set_validation_row(
-            row,
-            "Failed",
-            self._kson_mod_name(mod),
-            self._expected_archive_name(mod),
-            str(mod.get("archive_xxh3") or "").strip().lower(),
-            None,
-            "",
-            result,
-        )
-
-    def _mark_download_stopped(self, row: QTreeWidgetItem, mod: dict, result: str):
-        self._set_validation_row(
-            row,
-            "Stopped",
-            self._kson_mod_name(mod),
-            self._expected_archive_name(mod),
+            status,
+            ArchiveService.kbuild_mod_name(mod),
+            ArchiveService.expected_archive_name(mod),
             str(mod.get("archive_xxh3") or "").strip().lower(),
             None,
             "",
@@ -969,25 +870,19 @@ class Kotor2SyncTab(QWidget):
                 _log_warning(text)
 
 
-    def _start_fetch_latest_manifest(self):
+    def _start_manifest_load(self, custom_path: Path | None = None):
         thread = QThread(self)
         worker = _FetchWorker(
             self._cache_path(),
             self._build_key(),
-            self._game.gameName(),
-            self._KSON_REPO,
+            self._BUILD_REPO,
             self._FETCH_TIMEOUT_SECONDS,
-            str(self._kson_selector.currentData() or ""),
-            [
-                str(self._kson_selector.itemData(index) or "")
-                for index in range(self._kson_selector.count())
-                if self._kson_selector.itemData(index)
-            ],
+            custom_path,
         )
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self._finish_fetch_latest_manifest)
-        worker.failed.connect(self._fail_fetch_latest_manifest)
+        worker.finished.connect(self._finish_manifest_load)
+        worker.failed.connect(self._fail_manifest_load)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
@@ -995,109 +890,38 @@ class Kotor2SyncTab(QWidget):
         thread.finished.connect(self._clear_fetch_worker)
         self._fetch_thread = thread
         self._fetch_worker = worker
+        self._load_build_btn.setEnabled(False)
         self._refresh_btn.setEnabled(False)
         self._download_btn.setEnabled(False)
-        self._stop_download_btn.setEnabled(True)
         self._sync_btn.setEnabled(False)
-        self._summary_label.setText("Fetching KSON...")
-        self._details.setPlainText("Fetching latest KSON manifest...")
+        self._summary_label.setText("Loading KBuild..." if custom_path else "Fetching latest KBuild...")
         thread.start()
 
 
-    def _finish_fetch_latest_manifest(self, result: dict):
-        kson = result.get("kson") if isinstance(result.get("kson"), dict) else {}
-        self._reload_kson_choices(
-            result.get("available_ksons", []),
-            str(kson.get("_selected_kson_name") or ""),
-        )
+    def _finish_manifest_load(self, cache_path: Path, warning: str):
+        if cache_path != self._cache_path():
+            return
         self.refresh()
-        details = str(result.get("details") or "")
-        current = self._tree.currentItem()
-        if current is not None:
-            current.setData(0, Qt.ItemDataRole.UserRole, details)
-        self._details.setPlainText(details)
-        _log_info(f"KSON loaded: {result.get('mod_count')} mod(s).")
-        for warning in result.get("warnings", []):
-            _log_warning(f"Fetch warning: {warning}")
+        if warning:
+            _log_warning(warning)
         self._validate_archives()
 
 
-    def _fail_fetch_latest_manifest(self, message: str, errors: list[str]):
-        _log_warning(f"Failed to load KSON: {message}")
-        self._tree.clear()
-        row = QTreeWidgetItem(["Error", "", "Fetch failed", "", "", "", "", "See details", "", ""])
-        row.setData(
-            0,
-            Qt.ItemDataRole.UserRole,
-            "\n".join(
-                [
-                    f"Failed to fetch the latest KSON for {self._game.gameName()}.",
-                    "",
-                    message,
-                    *(["", "Fetch warnings:", *errors] if errors else []),
-                ]
-            ),
-        )
-        self._tree.addTopLevelItem(row)
-        self._tree.setCurrentItem(row)
-        self._summary_label.setText("0 mods")
-        self._set_download_missing_available(False)
-        self._update_details()
+    def _fail_manifest_load(self, message: str, custom_file: bool):
+        _log_warning(f"Failed to load KBuild: {message}")
+        self._summary_label.setText("KBuild load failed" if custom_file else "KBuild fetch failed")
+        if custom_file:
+            QMessageBox.warning(self, "Could not load KBuild", message)
 
 
     def _clear_fetch_worker(self):
         self._fetch_thread = None
         self._fetch_worker = None
         if self._validation_thread is None:
+            self._load_build_btn.setEnabled(True)
             self._refresh_btn.setEnabled(True)
             self._download_btn.setEnabled(self._download_missing_available)
         self._update_sync_button_state()
-
-
-    def _reload_kson_choices(self, names=None, selected_name: str = ""):
-        if names is None:
-            names = [
-                path.name
-                for path in self._kson_dir().glob("*.kson")
-                if path.name != self._cache_path().name and self._is_game_kson_name(path.name)
-            ]
-            names = sorted(names, key=self._kson_name_sort_key, reverse=True)[:3]
-            cached = self._read_cached_kson()
-            if cached is not None:
-                selected_name = str(cached.get("_selected_kson_name") or "")
-        choices = [str(name) for name in names if str(name)]
-        self._kson_selector.clear()
-        for name in choices:
-            version_text = _kson_version_text_from_name(name)
-            self._kson_selector.addItem(version_text, name)
-            self._kson_selector.setItemData(
-                self._kson_selector.count() - 1,
-                name,
-                Qt.ItemDataRole.ToolTipRole,
-            )
-        if not choices:
-            self._kson_selector.addItem("unknown", "")
-        selected_index = self._kson_selector.findData(selected_name)
-        if selected_index >= 0:
-            self._kson_selector.setCurrentIndex(selected_index)
-        self._kson_selector.setEnabled(bool(choices))
-
-
-    def _is_game_kson_name(self, name: str) -> bool:
-        lowered = Path(name).name.lower()
-        if not lowered.endswith(".kson"):
-            return False
-        if self._build_key() == "kotor2":
-            return lowered.startswith("kotor2")
-        return lowered.startswith("kotor") and not lowered.startswith("kotor2")
-
-
-    @staticmethod
-    def _kson_name_sort_key(name: str) -> tuple[str, str]:
-        lowered = Path(name).stem.lower()
-        match = re.search(r"(\d{8}[_-]?\d{6})", lowered)
-        timestamp = match.group(1).replace("_", "").replace("-", "") if match else ""
-        return timestamp, lowered
 
 
     def _update_details(self):
@@ -1113,7 +937,7 @@ class Kotor2SyncTab(QWidget):
         if not isinstance(mod, dict):
             return
 
-        archive_name = self._display_archive_name(mod)
+        archive_name = ArchiveService.expected_archive_name(mod)
         archive_path = self._row_archive_path(row)
         url = str(mod.get("url") or "").strip()
 
@@ -1124,22 +948,10 @@ class Kotor2SyncTab(QWidget):
         hash_action = menu.addAction("Hash Check")
         explorer_action = menu.addAction("Open in Explorer")
 
-        if (
-            self._validation_thread is not None
-            or self._sync_busy
-            or self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-        ):
+        if self._download_start_blocked():
             skip_action.setEnabled(False)
-        if (
-            self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-        ):
             download_action.setEnabled(False)
         if self._validation_thread is not None:
-            download_action.setEnabled(False)
             hash_action.setEnabled(False)
         if self._row_is_sync_skipped(row):
             download_action.setEnabled(False)
@@ -1166,12 +978,7 @@ class Kotor2SyncTab(QWidget):
 
 
     def _download_selected_row(self, row: QTreeWidgetItem, mod: dict):
-        if (
-            self._download_process is not None
-            or self._nexus_waiting is not None
-            or self._download_validation_thread is not None
-            or self._validation_thread is not None
-        ):
+        if self._download_start_blocked():
             return
         if self._row_is_sync_skipped(row):
             return
@@ -1205,10 +1012,10 @@ class Kotor2SyncTab(QWidget):
 
 
     def _validate_archives(self):
-        kson = self._read_cached_kson()
-        if not kson:
-            self._details.setPlainText("No cached KSON is loaded. Fetch or place a local KSON first.")
-            _log_warning("Archive validation skipped: no cached KSON.")
+        kbuild = self._read_cached_kbuild()
+        if not kbuild:
+            self._details.setPlainText("No cached KBuild is loaded. Fetch or place a local KBuild first.")
+            _log_warning("Archive validation skipped: no cached KBuild.")
             return
         if self._validation_thread is not None:
             return
@@ -1232,7 +1039,7 @@ class Kotor2SyncTab(QWidget):
             row.setText(0, "Skip" if self._row_is_sync_skipped(row) else "Queued")
 
         thread = QThread(self)
-        worker = _ValidationWorker(self._cache_path(), self._downloads_path(), kson, row_specs)
+        worker = _ValidationWorker(self._cache_path(), self._downloads_path(), kbuild, row_specs)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._update_validation_progress)
@@ -1245,6 +1052,7 @@ class Kotor2SyncTab(QWidget):
         thread.finished.connect(self._clear_validation_worker)
         self._validation_thread = thread
         self._validation_worker = worker
+        self._load_build_btn.setEnabled(False)
         self._refresh_btn.setEnabled(False)
         self._download_btn.setEnabled(False)
         self._stop_download_btn.setEnabled(True)
@@ -1322,6 +1130,7 @@ class Kotor2SyncTab(QWidget):
         self._validation_thread = None
         self._validation_worker = None
         if self._fetch_thread is None:
+            self._load_build_btn.setEnabled(True)
             self._refresh_btn.setEnabled(True)
             self._download_btn.setEnabled(self._download_missing_available)
         self._stop_download_btn.setEnabled(False)
@@ -1329,12 +1138,17 @@ class Kotor2SyncTab(QWidget):
 
 
     def _sync_validated_build(self):
+        if self._sync_busy:
+            self._progress_window.showNormal()
+            self._progress_window.raise_()
+            self._progress_window.activateWindow()
+            return
         if not self._validated_for_sync or self._sync_thread is not None or self._sync_busy or self._validation_thread is not None:
             return
-        kson_path = self._cache_path()
-        if not kson_path.exists():
-            self._details.setPlainText("No cached KSON is available to sync.")
-            _log_warning("Sync skipped: no cached KSON.")
+        kbuild_path = self._cache_path()
+        if not kbuild_path.exists():
+            self._details.setPlainText("No cached KBuild is available to sync.")
+            _log_warning("Sync skipped: no cached KBuild.")
             return
         response = QMessageBox.warning(
             self,
@@ -1353,16 +1167,21 @@ class Kotor2SyncTab(QWidget):
         )
         if response != QMessageBox.StandardButton.Yes:
             return
-        sync_kson_path = self._write_sync_kson_for_current_rows(kson_path)
-        if sync_kson_path is None:
+        sync_kbuild_path = self._write_sync_kbuild_for_current_rows(kbuild_path)
+        if sync_kbuild_path is None:
             self._details.setPlainText("Sync failed before starting: could not prepare the skipped-mod list.")
-            _log_warning("Sync skipped: could not prepare filtered KSON.")
+            _log_warning("Sync skipped: could not prepare filtered KBuild.")
             return
         thread = QThread(self)
-        worker = _SyncWorker(sync_kson_path, self._downloads_path(), Path(self._organizer.modsPath()), Path(self._organizer.profilePath()))
+        mods_path = Path(self._organizer.modsPath())
+        category_dir = Path(QApplication.instance().property("dataPath") or mods_path.parent)
+        worker = _SyncWorker(sync_kbuild_path, self._downloads_path(), mods_path, Path(self._organizer.profilePath()),
+                             category_dir / "categories.dat")
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self._update_sync_progress)
+        worker.slides_ready.connect(self._progress_window.set_slides)
+        worker.mods_cleared.connect(self._refresh_cleared_mods, Qt.ConnectionType.BlockingQueuedConnection)
         worker.finished.connect(self._finish_sync)
         worker.failed.connect(self._fail_sync)
         worker.finished.connect(thread.quit)
@@ -1378,29 +1197,46 @@ class Kotor2SyncTab(QWidget):
         self._stop_download_btn.setEnabled(True)
         self._details.setPlainText("Starting sync...")
         _log_info("Sync started.")
+        self._progress_window.start()
         thread.start()
 
+    def _refresh_cleared_mods(self):
+        self._sync_progress_lines.append("Moved existing mods aside. Installing the build.")
+        self._progress_window.log.appendPlainText(self._sync_progress_lines[-1])
+        self._details.setPlainText("\n".join(self._sync_progress_lines))
+        _refresh_mo2_now(self._organizer, self)
+
     def _update_sync_progress(self, current: int, total: int, mod_name: str, status: str):
+        self._progress_window.progress.setRange(0, total)
+        self._progress_window.progress.setValue(max(0, current - 1))
+        if self._progress_window.stop.isEnabled():
+            self._progress_window.status.setText(f"{current}/{total} · {mod_name} — {status}")
         self._summary_label.setText(f"Syncing {current}/{total}: {mod_name}")
         self._sync_progress_lines.append(f"[{current}/{total}] {mod_name}: {status}")
+        self._progress_window.log.appendPlainText(self._sync_progress_lines[-1])
         self._sync_progress_lines = self._sync_progress_lines[-80:]
         self._details.setPlainText("\n".join(self._sync_progress_lines))
         self._details.verticalScrollBar().setValue(self._details.verticalScrollBar().maximum())
 
     def _finish_sync(self, result: SyncInstallResult):
+        self._progress_window.progress.setRange(0, 0)
+        self._progress_window.status.setText("Finalizing installed mods…")
+        self._progress_window.stop.setEnabled(False)
         details = [f"Synced {result.mod_count} mod(s).", f"Updated: {Path(self._organizer.profilePath()) / 'modlist.txt'}"]
         if result.warnings:
             details.extend(["", "Warnings:", *result.warnings[:30]])
         self._details.setPlainText("\n".join(details))
+        self._progress_window.log.appendPlainText("\n".join(details))
         self._summary_label.setText(f"Synced {result.mod_count} mods")
         _log_info(f"Sync finished: {result.mod_count} mod(s).")
         for warning in result.warnings[:30]:
             _log_warning(warning)
         refresh_mo2(self._organizer, self)
-        QTimer.singleShot(750, self._run_post_sync_steps)
+        QTimer.singleShot(750, lambda: self._run_post_sync_steps(result.pending_categories))
 
     def _fail_sync(self, message: str):
         stopped = "stopped" in message.lower()
+        self._progress_window.finish("Sync stopped" if stopped else f"Sync failed: {message}")
         self._details.setPlainText(message if stopped else f"Sync failed:\n{message}")
         self._summary_label.setText("Sync stopped" if stopped else "Sync failed")
         _log_warning(f"Sync {'stopped' if stopped else 'failed'}: {message}")
@@ -1412,45 +1248,71 @@ class Kotor2SyncTab(QWidget):
     def _clear_sync_worker(self):
         self._sync_thread = None
         self._sync_worker = None
-        if self._sync_temp_kson_path is not None:
+        if self._sync_temp_kbuild_path is not None:
             try:
-                self._sync_temp_kson_path.unlink(missing_ok=True)
+                self._sync_temp_kbuild_path.unlink(missing_ok=True)
             except Exception:
                 pass
-            self._sync_temp_kson_path = None
+            self._sync_temp_kbuild_path = None
         self._stop_download_btn.setEnabled(False)
         self._update_sync_button_state()
 
 
-    def _run_post_sync_steps(self):
-        patcher_tab = getattr(self._game, "_patcher_tab", None)
-        run_after_sync = getattr(patcher_tab, "run_after_sync", None)
+    def _run_post_sync_steps(self, pending_categories, retries=20):
+        waiting = {}
+        for mod_name, categories in pending_categories.items():
+            try:
+                mod = self._organizer.modList().getMod(mod_name)
+                if mod is None and retries:
+                    waiting[mod_name] = categories
+                    continue
+                if mod is None:
+                    raise LookupError("MO2 did not load the installed mod")
+                for name in categories:
+                    mod.addCategory(name)
+            except Exception as exc:
+                message = f"Could not restore categories for {mod_name}: {exc}"
+                self._details.appendPlainText(message)
+                _log_warning(message)
+        if waiting:
+            QTimer.singleShot(500, lambda: self._run_post_sync_steps(waiting, retries - 1))
+            return
+        patcher_controller = getattr(self._game, "_patcher_controller", None)
+        run_after_sync = getattr(patcher_controller, "run_after_sync", None)
         if not callable(run_after_sync):
-            _log_warning("Patcher tab is not available after sync.")
+            self._progress_window.finish("Sync complete — patcher unavailable")
+            _log_warning("Patcher is unavailable after sync.")
             self._sync_busy = False
             self._update_sync_button_state()
-            self._refresh_related_tabs()
+            self._refresh_texture_tab()
             return
 
         self._summary_label.setText("Running patcher")
+        self._progress_window.status.setText("Running patcher…")
         self._details.appendPlainText("\nRunning patcher...")
         try:
-            run_after_sync()
-            self._details.appendPlainText("Patcher finished.")
+            self._progress_window.stop.hide()
+            patch_message = run_after_sync(self._progress_window)
+            self._details.appendPlainText(patch_message or "Patcher finished.")
+            self._progress_window.log.appendPlainText(patch_message or "Patcher finished.")
+            self._progress_window.status.setText("Resolving texture conflicts…")
+            self._progress_window.log.appendPlainText("Resolving texture conflicts…")
             self._run_texture_auto_fix_after_sync()
-            self._summary_label.setText("Sync, patcher, and texture autofix complete")
+            self._summary_label.setText(patch_message or "Sync, patcher, and texture autofix complete")
+            self._progress_window.finish(patch_message or "Sync Complete")
         except Exception as exc:
             self._summary_label.setText("Sync complete; post-sync step failed")
             self._details.appendPlainText(f"Post-sync step failed:\n{exc}")
             _log_warning(f"Post-sync step failed: {exc}")
+            self._progress_window.finish(f"Post-sync step failed: {exc}")
         self._sync_busy = False
         self._update_sync_button_state()
-        self._refresh_related_tabs()
+        self._refresh_texture_tab()
 
     def _update_sync_button_state(self):
+        self._sync_btn.setText("Sync Progress" if self._sync_busy else "Sync")
         self._sync_btn.setEnabled(
-            self._validated_for_sync
-            and not self._sync_busy
+            self._sync_busy or self._validated_for_sync
             and self._sync_thread is None
             and self._fetch_thread is None
             and self._validation_thread is None
@@ -1474,7 +1336,7 @@ class Kotor2SyncTab(QWidget):
         mod = row.data(0, Qt.ItemDataRole.UserRole + 1)
         if not isinstance(mod, dict):
             return False
-        return bool(self._expected_archive_name(mod) or str(mod.get("url") or "").strip())
+        return bool(ArchiveService.expected_archive_name(mod) or str(mod.get("url") or "").strip())
 
 
     def _run_texture_auto_fix_after_sync(self):
@@ -1490,12 +1352,10 @@ class Kotor2SyncTab(QWidget):
         self._details.appendPlainText("Texture autofix finished.")
 
 
-    def _refresh_related_tabs(self):
-        for attr_name in ("_patcher_tab", "_texture_tab"):
-            tab = getattr(self._game, attr_name, None)
-            refresh = getattr(tab, "refresh", None)
-            if callable(refresh):
-                refresh()
+    def _refresh_texture_tab(self):
+        tab = getattr(self._game, "_texture_tab", None)
+        if tab is not None:
+            tab.refresh()
 
     def _set_validation_row(
         self,
@@ -1555,8 +1415,8 @@ class Kotor2SyncTab(QWidget):
             self._set_validation_row(
                 row,
                 "Skip",
-                self._kson_mod_name(mod),
-                self._expected_archive_name(mod),
+                ArchiveService.kbuild_mod_name(mod),
+                ArchiveService.expected_archive_name(mod),
                 str(mod.get("archive_xxh3") or "").strip().lower(),
                 None,
                 "",
@@ -1568,7 +1428,7 @@ class Kotor2SyncTab(QWidget):
             self._update_row_sync_details(row, mod)
         self._apply_sync_skip_row_style(row, skipped)
         self._write_persisted_sync_skip(mod, skipped)
-        self._write_cached_kson_mod_update(mod)
+        self._write_cached_kbuild_mod_update(mod)
         self._refresh_validated_for_current_rows()
         self._set_download_missing_available(self._download_missing_available and self._has_missing_download_rows())
         self._update_sync_button_state()
@@ -1576,12 +1436,12 @@ class Kotor2SyncTab(QWidget):
             self._update_details()
 
     def _update_row_sync_details(self, row: QTreeWidgetItem, mod: dict):
-        skipped = self._kson_mod_skipped(mod)
+        skipped = self._kbuild_mod_skipped(mod)
         details = "\n".join(
             [
-                f"Mod: {self._kson_mod_name(mod)}",
+                f"Mod: {ArchiveService.kbuild_mod_name(mod)}",
                 f"Sync: {'Skipped' if skipped else 'Included'}",
-                f"Archive name: {self._display_archive_name(mod) or '(none)'}",
+                f"Archive name: {ArchiveService.expected_archive_name(mod) or '(none)'}",
                 f"Cache file: {self._cache_path()}",
             ]
         )
@@ -1608,9 +1468,9 @@ class Kotor2SyncTab(QWidget):
             if self._row_is_sync_skipped(self._tree.topLevelItem(index))
         )
 
-    def _write_sync_kson_for_current_rows(self, source_path: Path) -> Path | None:
+    def _write_sync_kbuild_for_current_rows(self, source_path: Path) -> Path | None:
         try:
-            payload = load_kson(source_path)
+            payload = load_active_build(source_path)
             mods = payload.get("mods", [])
             if not isinstance(mods, list):
                 return None
@@ -1621,34 +1481,34 @@ class Kotor2SyncTab(QWidget):
                 mod = row.data(0, Qt.ItemDataRole.UserRole + 1)
                 if not isinstance(mod, dict) or not self._row_is_sync_skipped(row):
                     continue
-                skipped_keys.add((self._kson_mod_name(mod), str(mod.get("priority") or "").strip()))
+                skipped_keys.add((ArchiveService.kbuild_mod_name(mod), str(mod.get("priority") or "").strip()))
 
             filtered_mods = []
             for mod in mods:
                 if not isinstance(mod, dict):
                     continue
-                key = (self._kson_mod_name(mod), str(mod.get("priority") or "").strip())
-                if key in skipped_keys or self._kson_mod_skipped(mod):
+                key = (ArchiveService.kbuild_mod_name(mod), str(mod.get("priority") or "").strip())
+                if key in skipped_keys or self._kbuild_mod_skipped(mod):
                     continue
                 filtered_mods.append(mod)
             payload["mods"] = filtered_mods
 
-            if self._sync_temp_kson_path is not None:
+            if self._sync_temp_kbuild_path is not None:
                 try:
-                    self._sync_temp_kson_path.unlink(missing_ok=True)
+                    self._sync_temp_kbuild_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-                self._sync_temp_kson_path = None
+                self._sync_temp_kbuild_path = None
 
             handle, temp_name = tempfile.mkstemp(
-                prefix=f"{self._build_key()}_sync_",
-                suffix=".kson",
+                prefix="sync_filtered_",
+                suffix=BUILD_SUFFIX,
                 dir=str(self._cache_path().parent),
             )
             os.close(handle)
             temp_path = Path(temp_name)
             temp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            self._sync_temp_kson_path = temp_path
+            self._sync_temp_kbuild_path = temp_path
             return temp_path
         except Exception:
             return None
@@ -1658,54 +1518,16 @@ class Kotor2SyncTab(QWidget):
         return "kotor2" if self._game.gameShortName().lower() == "kotor2" else "kotor"
 
 
-    def _kson_dir(self) -> Path:
-        return Path(self._organizer.profilePath()) / "kson"
+    def _profile_build_dir(self) -> Path:
+        return Path(self._organizer.profilePath())
 
 
     def _cache_path(self) -> Path:
-        return self._kson_dir() / f"{self._build_key()}_latest_build.kson"
+        return active_build_path(self._profile_build_dir(), self._build_key())
 
 
     def _sync_skip_state_path(self) -> Path:
         return Path(self._organizer.profilePath()) / f"{self._build_key()}_sync_skips.json"
-
-
-    def _cached_kson_version_text(self) -> str:
-        cache_path = self._cache_path()
-        source_url = ""
-        selected_name = ""
-        if cache_path.exists():
-            try:
-                kson = load_kson(cache_path)
-                source_url = str(kson.get("_source_url") or "")
-                selected_name = str(kson.get("_selected_kson_name") or "")
-            except Exception:
-                source_url = ""
-        for name in (selected_name, Path(source_url).name if source_url else "", cache_path.name):
-            version_text = _kson_version_text_from_name(name)
-            if version_text != "unknown":
-                return version_text
-        return self._latest_local_kson_version_text()
-
-
-    def _latest_local_kson_version_text(self) -> str:
-        candidates = [
-            _kson_version_text_from_name(path.name)
-            for path in self._kson_dir().glob("*.kson")
-            if path.name != self._cache_path().name
-            and self._is_game_kson_path(path.name)
-        ]
-        known = [candidate for candidate in candidates if candidate != "unknown"]
-        return max(known) if known else "unknown"
-
-
-    def _is_game_kson_path(self, path: str) -> bool:
-        name = Path(path).name.lower()
-        if not name.endswith(".kson"):
-            return False
-        if self._build_key() == "kotor2":
-            return name.startswith("kotor2")
-        return name.startswith("kotor") and not name.startswith("kotor2")
 
 
     def _archive_path(self, *archive_names: str) -> Path | None:
@@ -1776,7 +1598,7 @@ class Kotor2SyncTab(QWidget):
             return "", ""
         payload, error = self._query_deadlystream_metadata(url)
         if payload is None:
-            return None, f"DeadlyScraper version query failed for {self._kson_mod_name(mod)}: {error}"
+            return None, f"DeadlyScraper version query failed for {ArchiveService.kbuild_mod_name(mod)}: {error}"
         current_release_date = self._normalize_release_date(
             str(
                 payload.get("LatestVersionReleaseDate")
@@ -1813,7 +1635,7 @@ class Kotor2SyncTab(QWidget):
                     version_label,
                     f"DeadlyScraper selected DeadlyStream version {version_label} for release date {expected_release_date}.",
                 )
-        return None, f"No DeadlyStream version matches KSON release date {expected_release_date} for {self._kson_mod_name(mod)}."
+        return None, f"No DeadlyStream version matches KBuild release date {expected_release_date} for {ArchiveService.kbuild_mod_name(mod)}."
 
     @staticmethod
     def _is_tslrcm_expected_archive_name(name: str) -> bool:
@@ -1842,21 +1664,6 @@ class Kotor2SyncTab(QWidget):
         except Exception:
             pass
         return self._game.gameShortName().lower()
-
-
-    def _nexus_game_id(self) -> str:
-        game_name = self._nexus_game_name()
-        if game_name == "kotor":
-            return "234"
-        if game_name == "kotor2":
-            return "198"
-        try:
-            value = self._game.gameNexusID()
-            if value:
-                return str(value)
-        except Exception:
-            pass
-        return "234" if self._build_key() == "kotor" else "198"
 
 
     @staticmethod
@@ -1895,7 +1702,7 @@ class Kotor2SyncTab(QWidget):
             "uninstalled": "false",
             "gameName": self._nexus_game_name() if repository.lower() == "nexus" else self._build_key(),
             "name": archive_path.stem,
-            "modName": self._kson_mod_name(mod),
+            "modName": ArchiveService.kbuild_mod_name(mod),
             "version": str(mod.get("version") or "").strip(),
             "newestVersion": str(mod.get("version") or "").strip(),
             "manualURL": url,
@@ -1919,12 +1726,6 @@ class Kotor2SyncTab(QWidget):
         with meta_path.open("w", encoding="utf-8") as handle:
             parser.write(handle)
 
-    def _expected_archive_name(self, mod: dict) -> str:
-        return self._archive_service().expected_archive_name(mod)
-
-    def _display_archive_name(self, mod: dict) -> str:
-        return self._archive_service().display_archive_name(mod)
-
     def _capture_downloaded_archive_metadata(self, mod: dict, archive_path: Path):
         changed = False
         if not str(mod.get("archive_name") or "").strip():
@@ -1940,31 +1741,31 @@ class Kotor2SyncTab(QWidget):
             mod.pop("local_archive_name", None)
             changed = True
         if changed or str(mod.get("author") or "").strip():
-            self._write_cached_kson_mod_update(mod)
+            self._write_cached_kbuild_mod_update(mod)
 
-    def _write_cached_kson_mod_update(self, mod: dict):
+    def _write_cached_kbuild_mod_update(self, mod: dict):
         cache_path = self._cache_path()
-        kson = self._read_cached_kson()
-        if kson is None:
+        kbuild = self._read_cached_kbuild()
+        if kbuild is None:
             return
-        mods = kson.get("mods", [])
+        mods = kbuild.get("mods", [])
         if not isinstance(mods, list):
             return
-        target_name = self._kson_mod_name(mod)
+        target_name = ArchiveService.kbuild_mod_name(mod)
         target_priority = str(mod.get("priority") or "").strip()
         updated = False
         for item in mods:
             if not isinstance(item, dict):
                 continue
-            if self._kson_mod_name(item) != target_name:
+            if ArchiveService.kbuild_mod_name(item) != target_name:
                 continue
             if target_priority and str(item.get("priority") or "").strip() != target_priority:
                 continue
-            item["archive_name"] = self._expected_archive_name(mod)
+            item["archive_name"] = ArchiveService.expected_archive_name(mod)
             item["archive_xxh3"] = str(mod.get("archive_xxh3") or "").strip()
             if str(mod.get("author") or "").strip():
                 item["author"] = str(mod.get("author") or "").strip()
-            if self._kson_mod_skipped(mod):
+            if self._kbuild_mod_skipped(mod):
                 item["_sync_skip"] = True
             else:
                 item.pop("_sync_skip", None)
@@ -1974,23 +1775,23 @@ class Kotor2SyncTab(QWidget):
         if not updated:
             return
         try:
-            cache_path.write_text(json.dumps(kson, indent=2), encoding="utf-8")
+            cache_path.write_text(json.dumps(kbuild, indent=2), encoding="utf-8")
         except Exception:
             return
 
 
-    def _read_cached_kson(self) -> dict | None:
+    def _read_cached_kbuild(self) -> dict | None:
         cache_path = self._cache_path()
         if not cache_path.exists():
             return None
         try:
-            kson = load_kson(cache_path)
+            kbuild = load_active_build(cache_path)
         except Exception:
             return None
-        if not isinstance(kson, dict):
+        if not isinstance(kbuild, dict):
             return None
-        self._apply_persisted_sync_skips(kson)
-        return kson
+        self._apply_persisted_sync_skips(kbuild)
+        return kbuild
 
 
     def _read_persisted_sync_skips(self) -> dict:
@@ -1998,7 +1799,7 @@ class Kotor2SyncTab(QWidget):
         if not path.exists():
             return {}
         try:
-            payload = load_kson(path)
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return {}
         skipped = payload.get("skipped", {}) if isinstance(payload, dict) else {}
@@ -2012,15 +1813,15 @@ class Kotor2SyncTab(QWidget):
         skipped_mods = self._read_persisted_sync_skips()
         if skipped:
             entry = {
-                "mod_name": self._kson_mod_name(mod),
+                "mod_name": ArchiveService.kbuild_mod_name(mod),
                 "priority": str(mod.get("priority") or "").strip(),
                 "url": str(mod.get("url") or "").strip(),
-                "archive_name": self._expected_archive_name(mod),
+                "archive_name": ArchiveService.expected_archive_name(mod),
             }
             for key in keys:
                 skipped_mods[key] = entry
         else:
-            mod_name = self._kson_mod_name(mod).casefold()
+            mod_name = ArchiveService.kbuild_mod_name(mod).casefold()
             for key in list(skipped_mods):
                 value = skipped_mods.get(key)
                 value_name = str(value.get("mod_name") or "").strip().casefold() if isinstance(value, dict) else ""
@@ -2040,8 +1841,8 @@ class Kotor2SyncTab(QWidget):
             _log_warning(f"Failed to persist sync skip state: {exc}")
 
 
-    def _apply_persisted_sync_skips(self, kson: dict):
-        mods = kson.get("mods", [])
+    def _apply_persisted_sync_skips(self, kbuild: dict):
+        mods = kbuild.get("mods", [])
         if not isinstance(mods, list):
             return
         skipped_mods = self._read_persisted_sync_skips()
@@ -2058,14 +1859,14 @@ class Kotor2SyncTab(QWidget):
 
 
     def _sync_skip_keys(self, mod: dict) -> set[str]:
-        mod_name = self._kson_mod_name(mod).casefold()
+        mod_name = ArchiveService.kbuild_mod_name(mod).casefold()
         if not mod_name:
             return set()
         keys = {f"{mod_name}|name"}
         url = str(mod.get("url") or "").strip().casefold()
         if url:
             keys.add(f"{mod_name}|url:{url}")
-        archive_name = self._expected_archive_name(mod).casefold()
+        archive_name = ArchiveService.expected_archive_name(mod).casefold()
         if archive_name:
             keys.add(f"{mod_name}|archive:{archive_name}")
         legacy_key = self._sync_skip_legacy_key(mod)
@@ -2075,7 +1876,7 @@ class Kotor2SyncTab(QWidget):
 
 
     def _sync_skip_legacy_key(self, mod: dict) -> str:
-        mod_name = self._kson_mod_name(mod).casefold()
+        mod_name = ArchiveService.kbuild_mod_name(mod).casefold()
         if not mod_name:
             return ""
         priority = str(mod.get("priority") or "").strip()
@@ -2083,23 +1884,13 @@ class Kotor2SyncTab(QWidget):
 
 
     @staticmethod
-    def _kson_mod_name(mod) -> str:
-        if isinstance(mod, dict):
-            name = mod.get("mod_name") or mod.get("name") or mod.get("Mod Name")
-            return str(name).strip() if name else ""
-        if isinstance(mod, str):
-            return mod.strip()
-        return ""
-
-
-    @staticmethod
-    def _kson_mod_enabled(mod) -> bool:
+    def _kbuild_mod_enabled(mod) -> bool:
         if not isinstance(mod, dict):
             return True
         return bool(mod.get("enabled", True))
 
     @staticmethod
-    def _kson_mod_skipped(mod) -> bool:
+    def _kbuild_mod_skipped(mod) -> bool:
         if not isinstance(mod, dict):
             return False
         value = mod.get("_sync_skip", False)
@@ -2121,17 +1912,3 @@ class Kotor2SyncTab(QWidget):
         if "github.com" in host:
             return "GitHub"
         return host or "(none)"
-
-
-
-    @staticmethod
-    def _patch_order_count(value) -> int:
-        if isinstance(value, dict):
-            for key in ("mods", "order", "entries"):
-                inner = value.get(key)
-                if isinstance(inner, list):
-                    return len(inner)
-            return len(value)
-        if isinstance(value, list):
-            return len(value)
-        return 0
