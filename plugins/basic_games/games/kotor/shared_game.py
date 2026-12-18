@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget, QTreeView
 from basic_games.basic_features import BasicGameSaveGameInfo, BasicLocalSavegames
 from saves_tab import KotorSaveGame, parse_kotor_save_metadata
 from info_tab import KotorInfoTab
-from kpm import EXECUTABLE_TITLE, LAUNCHER
+from kpm import LAUNCHER
 from kpm_tab import KpmTab, kpm_directory
 from mod_data_checker import KotorModDataCheckerBase, KPM_CONFIG_DIRS
 from patcher_controller import PatcherController
@@ -69,11 +69,16 @@ class KotorGameMixin:
         return saves
 
 
+    @property
+    def kpm_executable_title(self):
+        return f"{self.gameShortName().upper()} + KPM"
+
+
     def _kpm_executables(self, game_exe):
         launcher = kpm_directory() / LAUNCHER
         if not launcher.is_file():
             return []
-        entry = mobase.ExecutableInfo(EXECUTABLE_TITLE, str(launcher))
+        entry = mobase.ExecutableInfo(self.kpm_executable_title, str(launcher))
         return [entry.withWorkingDirectory(str(launcher.parent))
                 .withArgument(f'"{game_exe}"').withArgument("--patches")
                 .withArgument(f'"{self.gameDirectory().absolutePath()}"')]

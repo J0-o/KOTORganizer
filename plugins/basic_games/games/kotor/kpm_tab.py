@@ -5,7 +5,7 @@ import mobase
 from PyQt6.QtCore import QCoreApplication, QFile, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from kpm import EXECUTABLE_TITLE, LAUNCHER, VERSION_FILE, executable_hashes, game_version_label, install_release, read_manifest
+from kpm import LAUNCHER, VERSION_FILE, executable_hashes, game_version_label, install_release, read_manifest
 from ui_theme import mo2_conflict_red, refresh_mo2, tree_conflict_row_color
 
 MANIFEST_DETAILS_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -92,9 +92,9 @@ class KpmTab(QWidget):
             self.schedule_selection()
 
     def user_selected_executable(self, index):
-        if index > 0 and self.run_selector.findText(EXECUTABLE_TITLE) >= 0:
+        if index > 0 and self.run_selector.findText(self.game.kpm_executable_title) >= 0:
             self.organizer.setPersistent(self.organizer.managedGame().name(), "kpmRunSelectionUserChoice",
-                                         self.run_selector.itemText(index) != EXECUTABLE_TITLE)
+                                         self.run_selector.itemText(index) != self.game.kpm_executable_title)
 
     def schedule_selection(self, *_):
         self.selection_timer.start(0)
@@ -104,15 +104,15 @@ class KpmTab(QWidget):
             return
         if self.organizer.persistent(self.organizer.managedGame().name(), "kpmRunSelectionUserChoice", False):
             return
-        index = self.run_selector.findText(EXECUTABLE_TITLE)
+        index = self.run_selector.findText(self.game.kpm_executable_title)
         if index >= 0 and index != self.run_selector.currentIndex() and (kpm_directory() / LAUNCHER).is_file():
             self.run_selector.setCurrentIndex(index)
 
     def install_finished(self, version):
         self.select_on_detection()
         message = f"KPM {version} installed."
-        if self.run_selector is None or self.run_selector.findText(EXECUTABLE_TITLE) < 0:
-            message += f" Restart MO2 to load {EXECUTABLE_TITLE} in the Run menu."
+        if self.run_selector is None or self.run_selector.findText(self.game.kpm_executable_title) < 0:
+            message += f" Restart MO2 to load {self.game.kpm_executable_title} in the Run menu."
         self.status.setText(message)
         self.refresh()
 

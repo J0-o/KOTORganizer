@@ -14,7 +14,6 @@ from urllib.request import Request, urlopen
 
 LATEST_RELEASE = "https://api.github.com/repos/LaneDibello/Kotor-Patch-Manager/releases/latest"
 LAUNCHER = Path("bin/KPatchLauncher.exe")
-EXECUTABLE_TITLE = "KOTOR + KPM"
 VERSION_FILE = ".kotorganizer-kpm-version"
 
 
