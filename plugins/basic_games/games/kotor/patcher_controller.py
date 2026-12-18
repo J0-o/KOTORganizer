@@ -261,16 +261,6 @@ class PatcherController(QWidget):
                     pass
 
 
-    @staticmethod
-    def _ensure_dummy_game_exes(patcher_dir: Path):
-        dummy_bytes = bytes(range(256))
-        for exe_name in ("swkotor2.exe", "swkotor.exe"):
-            exe_path = patcher_dir / exe_name
-            if exe_path.exists():
-                continue
-            exe_path.write_bytes(dummy_bytes)
-
-
     def _prepare_entry(self, entry, output_name, active_mods, workspace):
         targets = sorted(self._entry_vfs_targets(entry))
         copied = reused = 0
@@ -698,7 +688,8 @@ class PatcherController(QWidget):
             log_dir.mkdir(parents=True, exist_ok=True)
             patcher_dir = temp_root / ".working-game"
             patcher_dir.mkdir()
-            self._ensure_dummy_game_exes(patcher_dir)
+            # HoloPatcher selects the script compiler from the game executable in this folder.
+            (patcher_dir / self._game.binaryName()).write_bytes(bytes(range(256)))
             workspace = PatchWorkspace(patcher_dir)
 
             self._append_status_text("=== Patcher Run ===\n")
