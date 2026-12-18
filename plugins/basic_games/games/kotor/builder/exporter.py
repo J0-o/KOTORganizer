@@ -135,7 +135,6 @@ def build_initial_instruction_set(
                 "repository": mod.repository,
                 "mod_id": mod.mod_id,
                 "file_id": mod.file_id,
-                "archive_files": [],
                 "actions": [],
             }
         )
@@ -234,7 +233,9 @@ def _build_mod_payload(mod: BuildInputMod, warnings: list[str], progress, curren
         "repository": mod.repository,
         "mod_id": mod.mod_id,
         "file_id": mod.file_id,
-        "archive_files": [_without_data(item) for item in archive_files],
+        # Only single-file downloads use member metadata for validation and naming.
+        **({"archive_files": [{"path": archive_files[0]["path"], "xxh3": archive_files[0]["xxh3"]}]}
+           if len(archive_files) == 1 else {}),
         "actions": actions,
         **({"patchdata": package} if package is not None else {}),
     }
@@ -285,18 +286,12 @@ def _folder_files(
         rel_path = file_path.relative_to(relative_root).as_posix()
         item = {
             "path": rel_path.replace("\\", "/"),
-            "size": file_path.stat().st_size,
             "xxh3": file_hashes.get(file_path) or _file_hash(file_path),
         }
         if _is_text_path(rel_path):
             item["data"] = file_path.read_bytes()
         items.append(item)
     return items
-
-
-
-def _without_data(item: dict) -> dict:
-    return {key: value for key, value in item.items() if key != "data"}
 
 
 

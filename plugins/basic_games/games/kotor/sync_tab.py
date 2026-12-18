@@ -178,9 +178,9 @@ class KotorSyncTab(QWidget):
         layout.addLayout(header)
 
         self._tree = QTreeWidget(self)
-        self._tree.setColumnCount(10)
+        self._tree.setColumnCount(9)
         self._tree.setHeaderLabels(
-            ["State", "Priority", "Mod", "Enabled", "Archive", "Version", "Release Date", "Source", "Files", "Actions"]
+            ["State", "Priority", "Mod", "Enabled", "Archive", "Version", "Release Date", "Source", "Actions"]
         )
         configure_tree_widget(
             self._tree,
@@ -191,7 +191,7 @@ class KotorSyncTab(QWidget):
         self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._show_context_menu)
         header_view = self._tree.header()
-        set_header_resize_mode(header_view, QHeaderView.ResizeMode.Interactive, 10)
+        set_header_resize_mode(header_view, QHeaderView.ResizeMode.Interactive, 9)
         self._tree.setColumnWidth(0, 70)
         self._tree.setColumnWidth(1, 70)
         self._tree.setColumnWidth(2, 300)
@@ -201,7 +201,6 @@ class KotorSyncTab(QWidget):
         self._tree.setColumnWidth(6, 150)
         self._tree.setColumnWidth(7, 120)
         self._tree.setColumnWidth(8, 70)
-        self._tree.setColumnWidth(9, 70)
         layout.addWidget(self._tree, 3)
 
         footer = QHBoxLayout()
@@ -249,7 +248,7 @@ class KotorSyncTab(QWidget):
         self._active_build_label.setText(f"Build: {selected_name}" if selected_name else "")
         version_text = _kbuild_version_text_from_name(selected_name or str((kbuild or {}).get("_source_url") or ""))
         if kbuild is None:
-            row = QTreeWidgetItem(["Info", "", "No cached KBuild", "", "", "", "", "Refresh or load a KBuild", "", ""])
+            row = QTreeWidgetItem(["Info", "", "No cached KBuild", "", "", "", "", "Refresh or load a KBuild", ""])
             row.setData(
                 0,
                 Qt.ItemDataRole.UserRole,
@@ -283,7 +282,6 @@ class KotorSyncTab(QWidget):
             enabled_label = "Enabled" if self._kbuild_mod_enabled(mod) else "Disabled"
             priority = mod.get("priority") if isinstance(mod, dict) else None
             mod_url = str(mod.get("url") or "").strip() if isinstance(mod, dict) else ""
-            archive_files = mod.get("archive_files", []) if isinstance(mod, dict) else []
             actions = mod.get("actions", []) if isinstance(mod, dict) else []
             row = _NumericTreeWidgetItem(
                 [
@@ -295,7 +293,6 @@ class KotorSyncTab(QWidget):
                     str(mod.get("version") or "").strip() if isinstance(mod, dict) else "",
                     str(mod.get("release_date") or "").strip() if isinstance(mod, dict) else "",
                     self._source_label(mod_url),
-                    str(len(archive_files)) if isinstance(archive_files, list) else "",
                     str(len(actions)) if isinstance(actions, list) else "",
                 ]
             )
@@ -304,8 +301,7 @@ class KotorSyncTab(QWidget):
             row.setData(0, Qt.ItemDataRole.UserRole + 2, skipped)
             row.setData(0, Qt.ItemDataRole.UserRole + 3, "")
             row.setData(1, Qt.ItemDataRole.UserRole + 10, int(priority) if str(priority).lstrip("-").isdigit() else -1)
-            row.setData(8, Qt.ItemDataRole.UserRole + 10, len(archive_files) if isinstance(archive_files, list) else -1)
-            row.setData(9, Qt.ItemDataRole.UserRole + 10, len(actions) if isinstance(actions, list) else -1)
+            row.setData(8, Qt.ItemDataRole.UserRole + 10, len(actions) if isinstance(actions, list) else -1)
             self._apply_sync_skip_row_style(row, skipped)
             row.setData(
                 0,
