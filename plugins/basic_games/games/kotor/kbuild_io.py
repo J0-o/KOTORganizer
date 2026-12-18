@@ -15,6 +15,23 @@ _SEVEN_ZIP_SIGNATURE = b"7z\xbc\xaf'\x1c"
 _PREVIEW_MEMBER = re.compile(r"previews/([0-9]+)\.(?:jpg|webp)")
 
 
+def active_build_path(profile: Path, game: str) -> Path:
+    path = profile / "active_build.json"
+    if not path.exists():
+        legacy = profile / f"{game}_latest_build.kbuild"
+        if legacy.is_file():
+            try:
+                legacy.rename(path)
+            except OSError:
+                if not path.exists() and legacy.is_file():
+                    return legacy
+    return path
+
+
+def load_active_build(path: Path) -> dict:
+    return _decode_json(path.read_bytes(), path.name)
+
+
 def _require_build_name(path: Path):
     if path.suffix.casefold() != BUILD_SUFFIX:
         raise ValueError(f"Expected a {BUILD_SUFFIX} file: {path.name}")

@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
 
 from archive_service import ArchiveService
 from hash_utils import file_hash
-from kbuild_io import BUILD_SUFFIX, load_kbuild
+from kbuild_io import BUILD_SUFFIX, active_build_path, load_active_build
 from mega_download import completed_mega_download, is_mega_url
 from sync_installer import SyncInstallResult
 from sync_progress import SyncProgressDialog
@@ -1478,7 +1478,7 @@ class KotorSyncTab(QWidget):
 
     def _write_sync_kbuild_for_current_rows(self, source_path: Path) -> Path | None:
         try:
-            payload = load_kbuild(source_path)
+            payload = load_active_build(source_path)
             mods = payload.get("mods", [])
             if not isinstance(mods, list):
                 return None
@@ -1531,7 +1531,7 @@ class KotorSyncTab(QWidget):
 
 
     def _cache_path(self) -> Path:
-        return self._profile_build_dir() / f"{self._build_key()}_latest_build{BUILD_SUFFIX}"
+        return active_build_path(self._profile_build_dir(), self._build_key())
 
 
     def _sync_skip_state_path(self) -> Path:
@@ -1793,7 +1793,7 @@ class KotorSyncTab(QWidget):
         if not cache_path.exists():
             return None
         try:
-            kbuild = load_kbuild(cache_path)
+            kbuild = load_active_build(cache_path)
         except Exception:
             return None
         if not isinstance(kbuild, dict):

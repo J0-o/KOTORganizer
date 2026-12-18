@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from archive_service import ArchiveService
-from kbuild_io import BUILD_SUFFIX, load_build_slides, load_kbuild, load_kbuild_bytes
+from kbuild_io import BUILD_SUFFIX, load_active_build, load_build_slides, load_kbuild, load_kbuild_bytes
 from sync_installer import install_kbuild
 
 
@@ -106,7 +106,7 @@ class _FetchWorker(QObject):
                 tree_url = f"https://api.github.com/repos/{self._repo}/git/trees/{branch}?recursive=1"
                 tree = json.loads(self._download_bytes(tree_url))
                 paths = [item["path"] for item in tree.get("tree", []) if item.get("type") == "blob"
-                         and self._is_game_kbuild_path(item["path"]) and Path(item["path"]).name.casefold() != self._cache_path.name.casefold()]
+                         and self._is_game_kbuild_path(item["path"])]
                 if not paths:
                     raise ValueError(f"No published {self._build_key} KBuild found.")
                 latest = max(paths, key=self._kbuild_sort_key)
@@ -123,11 +123,11 @@ class _FetchWorker(QObject):
 
     def _local_fallback(self):
         candidates = sorted((p for p in self._cache_path.parent.glob("*.kbuild")
-                             if p != self._cache_path and self._is_game_kbuild_path(p.name)),
+                             if self._is_game_kbuild_path(p.name)),
                             key=lambda p: self._kbuild_sort_key(p.name), reverse=True)
         for path in [self._cache_path, *candidates]:
             try:
-                build = load_kbuild(path)
+                build = load_active_build(path) if path == self._cache_path else load_kbuild(path)
                 self._check_build(build)
                 if path != self._cache_path:
                     build.pop("_custom_kbuild_path", None)
@@ -145,7 +145,7 @@ class _FetchWorker(QObject):
 
     def _is_game_kbuild_path(self, path: str) -> bool:
         name = Path(path).name.lower()
-        if not name.endswith(BUILD_SUFFIX):
+        if not name.endswith(BUILD_SUFFIX) or name == f"{self._build_key}_latest_build.kbuild":
             return False
         if self._build_key == "kotor2":
             return name.startswith("kotor2")
