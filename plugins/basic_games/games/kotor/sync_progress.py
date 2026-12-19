@@ -16,7 +16,6 @@ class SlideView(QWidget):
         self.link = QPushButton(self)
         self.link.setStyleSheet("background: transparent; border: none;")
         self.link.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.link.setToolTip("Open mod page on DeadlyStream")
         self.link.setAutoDefault(False)
         self.link.clicked.connect(lambda: QDesktopServices.openUrl(self.page))
         self.link.hide()
@@ -50,6 +49,9 @@ class SlideView(QWidget):
         font.setBold(True)
         flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
         text_area = QRect(0, 0, max(1, bounds.width() - 32), bounds.height())
+        hint = "" if self.link.isHidden() else "click to view on DeadlyStream"
+        hint_flags = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
+        hint_height = painter.boundingRect(text_area, int(hint_flags), hint).height() if hint else 0
         font.setPointSizeF(base_size * 1.5)
         painter.setFont(font)
         byline_height = painter.boundingRect(text_area, int(flags), self.byline).height() if self.byline else 0
@@ -57,7 +59,7 @@ class SlideView(QWidget):
         title_font.setPointSizeF(base_size * 2)
         painter.setFont(title_font)
         title_height = painter.boundingRect(text_area, int(flags), self.caption).height()
-        height = min(bounds.height(), title_height + byline_height + 20)
+        height = min(bounds.height(), title_height + byline_height + hint_height + 20)
         bar = QRect(bounds.left(), bounds.bottom() - height + 1, bounds.width(), height)
         self.link.setGeometry(bounds)
         painter.fillRect(bar, QColor(0, 0, 0, 180))
@@ -67,6 +69,9 @@ class SlideView(QWidget):
         if self.byline:
             painter.setFont(font)
             painter.drawText(content.adjusted(0, title_height, 0, 0), int(flags), self.byline)
+        if hint:
+            painter.setFont(self.font())
+            painter.drawText(content.adjusted(0, title_height + byline_height, 0, 0), int(hint_flags), hint)
 
 
 class SyncProgressDialog(QDialog):
