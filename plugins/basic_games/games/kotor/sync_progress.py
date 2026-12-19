@@ -2,7 +2,7 @@
 import random
 
 from PyQt6.QtCore import QRect, Qt, QTimer, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices, QFontInfo, QPainter, QPixmap
+from PyQt6.QtGui import QColor, QDesktopServices, QFontInfo, QPainter, QPixmap, QTextCursor
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
 
@@ -180,6 +180,7 @@ class SyncProgressDialog(QDialog):
     def finish(self, message="Sync Complete"):
         self.status.setText(message)
         self.log.appendPlainText(message)
+        self.log.moveCursor(QTextCursor.MoveOperation.End)
         self.stop.hide()
         self.close_button.show()
         self.progress.setRange(0, 1)
