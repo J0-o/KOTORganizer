@@ -661,26 +661,49 @@ class KotorSyncTab(QWidget):
         return str(payload.get("Author") or payload.get("author") or "").strip()
 
 
+    def _finished_nexus_archive(self, path, transfer):
+        if not path.is_file() or ArchiveService.is_incomplete_download_name(path.name):
+            return False
+        meta = self._read_archive_meta(path)
+        if meta is None:
+            return False
+        mod = transfer.mod
+        mod_id = mod.get("mod_id") or mod.get("modID") or self._nexus_mod_id(str(mod.get("url") or ""))
+        file_id = mod.get("file_id") or mod.get("fileID")
+        info = meta["General"]
+        return (info.get("gameName", "").casefold() == self._nexus_game_name().casefold()
+                and info.get("modID") == str(mod_id) and info.get("fileID") == str(file_id))
+
     def _poll_nexus_download(self, transfer):
         if transfer is not self._nexus_waiting:
             return
         now = time.monotonic()
         try:
             name = self._organizer.downloadManager().downloadPath(transfer.download_id)
-            if name:
-                path = Path(name)
-                if transfer.completed and path.is_file() and not ArchiveService.is_incomplete_download_name(path.name):
+        except (OSError, RuntimeError, ValueError):
+            name = ""
+        candidates = []
+        if name:
+            candidates.append(Path(name))
+        expected = ArchiveService.expected_archive_name(transfer.mod)
+        if expected and expected == Path(expected).name:
+            candidates.append(self._downloads_path() / expected)
+        for path in dict.fromkeys(candidates):
+            try:
+                callback_complete = (transfer.completed and name and path == Path(name)
+                                     and path.is_file() and not ArchiveService.is_incomplete_download_name(path.name))
+                if callback_complete or self._finished_nexus_archive(path, transfer):
                     self._nexus_waiting = None
                     self._nexus_auto_download_available = True
                     self._mark_downloaded(transfer.row, transfer.mod, path, "MO2/Nexus download completed.", continue_queue=True)
                     return
-                partial = path if path.is_file() else path.with_name(path.name + ".unfinished")
+                partial = path if ArchiveService.is_incomplete_download_name(path.name) else path.with_name(path.name + ".unfinished")
                 size = partial.stat().st_size
                 if size > transfer.size:
                     transfer.size = size
                     transfer.deadline = now + 900
-        except (OSError, RuntimeError, ValueError):
-            pass
+            except (OSError, RuntimeError, ValueError):
+                continue
         if now >= transfer.deadline:
             self._nexus_waiting = None
             self._nexus_auto_download_available = False
