@@ -5,7 +5,6 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -103,25 +102,28 @@ class _FetchWorker(QObject):
 
 
     def _download_latest(self):
-        errors = []
-        for branch in ("main", "master"):
-            try:
-                tree_url = f"https://api.github.com/repos/{self._repo}/git/trees/{branch}?recursive=1"
-                tree = json.loads(self._download_bytes(tree_url))
-                paths = [item["path"] for item in tree.get("tree", []) if item.get("type") == "blob"
-                         and self._is_game_kbuild_path(item["path"])]
-                if not paths:
-                    raise ValueError(f"No published {self._build_key} KBuild found.")
-                latest = max(paths, key=self._kbuild_sort_key)
-                url = f"https://raw.githubusercontent.com/{self._repo}/{branch}/{quote(latest)}"
-                data = self._download_bytes(url)
-                name = Path(latest).name
-                build = load_kbuild_bytes(data, name)
-                self._check_build(build)
-                return name, data, url
-            except Exception as error:
-                errors.append(f"{branch}: {error}")
-        raise RuntimeError("\n".join(errors))
+        candidates = []
+        page = 1
+        while True:
+            url = f"https://api.github.com/repos/{self._repo}/releases?per_page=100&page={page}"
+            releases = json.loads(self._download_bytes(url))
+            for release in releases:
+                title = release.get("name") or release["tag_name"]
+                if release["draft"] or release["prerelease"] or not self._matches_game(title):
+                    continue
+                for asset in release["assets"]:
+                    name = asset["name"]
+                    if Path(name).name == name and asset["state"] == "uploaded" and self._is_game_kbuild_path(name):
+                        candidates.append((release["published_at"], self._kbuild_sort_key(name), name, asset["browser_download_url"]))
+            if len(releases) < 100:
+                break
+            page += 1
+        if not candidates:
+            raise ValueError(f"No published {self._build_key} KBuild release with a matching asset found.")
+        _, _, name, url = max(candidates)
+        data = self._download_bytes(url)
+        self._check_build(load_kbuild_bytes(data, name))
+        return name, data, url
 
 
     def _latest_local(self):
@@ -150,9 +152,11 @@ class _FetchWorker(QObject):
         name = Path(path).name.lower()
         if not name.endswith(BUILD_SUFFIX) or name == f"{self._build_key}_latest_build.kbuild":
             return False
-        if self._build_key == "kotor2":
-            return name.startswith("kotor2")
-        return name.startswith("kotor") and not name.startswith("kotor2")
+        return self._matches_game(name)
+
+    def _matches_game(self, name: str) -> bool:
+        name = name.casefold()
+        return name.startswith(self._build_key) and (self._build_key == "kotor2" or not name.startswith("kotor2"))
 
 
     @staticmethod
