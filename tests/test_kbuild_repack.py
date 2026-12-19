@@ -8,12 +8,27 @@ from pathlib import Path
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/basic_games/games/kotor"))
+from archive_service import ArchiveService
 from hash_utils import xxh3_bytes
 from kbuild_metadata import export_metadata, restore_metadata
 from kbuild_patchdata import package_recipe, rebuild_package
 
 
 class KBuildRepackTests(unittest.TestCase):
+    def test_deadlystream_names_stay_literal_for_downloads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            service = ArchiveService(root)
+            for name in ("Emperor Turnip&#39;s Gizka.rar", "Ajunta&#39;s Swords.7z"):
+                mod = {"archive_name": name}
+                self.assertEqual(service.expected_archive_name(mod), name)
+                self.assertEqual(service.deadlystream_download_name(mod), name)
+                for spelling in (name, name.replace("&#39;", "'")):
+                    path = root / spelling
+                    path.touch()
+                    self.assertEqual(service.resolve_named_archive_path(name), path)
+                    path.unlink()
+
     def test_package_manifest_fields_and_legacy_payload(self):
         fields = {"recipe_id": "a" * 64, "title": "Example", "choice": "Option", "short_choice": "Opt"}
         data = json.dumps(fields, indent=2).encode("utf-8")

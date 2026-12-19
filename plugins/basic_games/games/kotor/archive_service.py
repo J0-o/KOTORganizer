@@ -342,7 +342,7 @@ class ArchiveService:
 
     @staticmethod
     def expected_archive_name(mod: dict) -> str:
-        return html.unescape(str(mod.get("archive_name") or "")).strip().strip('"').strip("'")
+        return str(mod.get("archive_name") or "").strip().strip('"').strip("'")
 
     @classmethod
     def deadlystream_download_name(cls, mod: dict) -> str:
@@ -354,7 +354,7 @@ class ArchiveService:
             if (
                 source_name
                 and not cls.is_archive_file(Path(source_name))
-                and archive_name.casefold() == f"{source_name}.zip".casefold()
+                and html.unescape(archive_name).casefold() == html.unescape(f"{source_name}.zip").casefold()
             ):
                 return source_name
         return archive_name

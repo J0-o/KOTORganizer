@@ -1,4 +1,3 @@
-import html
 import json
 import re
 import tempfile
@@ -329,7 +328,7 @@ class _DownloadedValidationWorker(QObject):
             return converted_path, converted_result
         if service.is_known_archive(archive_path):
             return archive_path, ""
-        expected_name = html.unescape(archive_name).strip()
+        expected_name = archive_name.strip()
         if expected_name:
             wrapped_path = archive_path.with_name(expected_name)
         else:
